@@ -49,14 +49,14 @@ For the two most common pure wrapping cases, Edda provides small helpers:
 ```saga
 let app =
   inner
-  |> map_request normalize_path
-  |> map_response (with_header "X-Frame-Options" "DENY")
+  |> use_request normalize_path
+  |> use_response (with_header "X-Frame-Options" "DENY")
 ```
 
-`map_request` rewrites the `Request` before the inner handler runs.
-`map_response` rewrites the `Response` after the inner handler returns.
+`use_request` rewrites the `Request` before the inner handler runs.
+`use_response` rewrites the `Response` after the inner handler returns.
 
-Edda ships `with_cors` as one of these wraps:
+Edda ships `use_cors` as one of these wraps:
 
 ```saga
 let cors = { default_cors_config |
@@ -66,12 +66,22 @@ let cors = { default_cors_config |
   expose_headers: ["X-Request-Id"],
 }
 
-with_cors cors app req
+use_cors cors app req
 ```
 
-`with_cors` handles preflight `OPTIONS` requests itself and adds
+`use_cors` handles preflight `OPTIONS` requests itself and adds
 `Access-Control-*` headers to normal responses. With credentials enabled and a
 wildcard origin policy, Edda echoes the request origin instead of emitting `*`.
+
+Security headers are enabled by default on `create_app`. Apps can opt out or
+install a custom policy at the app root:
+
+```saga
+create_app
+|> use_security_headers_policy SecurityHeadersNone
+```
+
+For sub-apps or explicit wrapping, use `use_security_headers`.
 
 ### Example: panic recovery
 

@@ -9,8 +9,8 @@ also exported from the main `Edda` barrel.
 
 ```saga
 app
-|> map_request rewrite_request
-|> map_response add_common_headers
+|> use_request rewrite_request
+|> use_response add_common_headers
 ```
 
 Use these when middleware only needs to transform the request before a handler

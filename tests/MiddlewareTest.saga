@@ -5,8 +5,8 @@ import Edda (
   Request,
   Method,
   GET,
-  map_request,
-  map_response,
+  use_request,
+  use_response,
   with_header
 )
 import SagaHttp.Http as Http (Response)
@@ -38,19 +38,19 @@ path_app request = Http.text 200 request.path
 pub fun tests : Unit -> Unit needs {Testing}
 tests () = {
   describe "Middleware helpers" (fun () -> {
-    test "map_request transforms requests before the handler runs" (fun () -> {
+    test "use_request transforms requests before the handler runs" (fun () -> {
       let app =
         path_app
-        |> map_request (fun request -> { request | path: "/rewritten" })
+        |> use_request (fun request -> { request | path: "/rewritten" })
       let resp = app (req GET "/original")
       assert_eq resp.status 200
       assert_eq (body_text resp) "/rewritten"
     })
 
-    test "map_response transforms handler responses" (fun () -> {
+    test "use_response transforms handler responses" (fun () -> {
       let app =
         path_app
-        |> map_response (with_header "X-Middleware" "seen")
+        |> use_response (with_header "X-Middleware" "seen")
       let resp = app (req GET "/resource")
       assert_eq resp.status 200
       assert_eq (body_text resp) "/resource"

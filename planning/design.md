@@ -165,8 +165,8 @@ Small helpers cover the pure cases:
 
 ```saga
 app
-|> map_request rewrite_request
-|> map_response add_common_headers
+|> use_request rewrite_request
+|> use_response add_common_headers
 ```
 
 Anything with custom control flow, short-circuiting, request-scoped context, or
@@ -201,7 +201,7 @@ where `..e` is whatever the inner handler needs.
 ### The core combinators
 
 ```saga
-type Method = GET | POST | PUT | DELETE | PATCH | OPTIONS | HEAD | Custom String
+type Method = GET | POST | PUT | DELETE | PATCH | OPTIONS | HEAD | CustomMethod String
 
 # Attach a method + path matcher to a handler.
 fun route : Method -> String -> (Request -> Response needs {..e})
@@ -634,7 +634,7 @@ for route-local exceptions.
 CORS lives in the wrap-function family rather than route matching:
 
 ```saga
-with_cors : CorsConfig -> (Request -> Response needs {..e}) -> Request -> Response needs {..e}
+use_cors : CorsConfig -> (Request -> Response needs {..e}) -> Request -> Response needs {..e}
 ```
 
 The first version handles preflight `OPTIONS` requests, adds
@@ -814,7 +814,7 @@ Security policy should stay explicit and composable, mostly as response/request
 helpers or wrap functions rather than router magic. Likely useful slices:
 
 - CSRF helpers for form apps.
-- Security headers wrapper for common headers such as HSTS,
+- Security header defaults and wrappers for common headers such as HSTS,
   `X-Content-Type-Options`, and frame policy.
 
 These should be opt-in. Edda should avoid pretending one default security policy

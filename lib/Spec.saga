@@ -24,7 +24,7 @@ import Edda (
   PATCH,
   OPTIONS,
   HEAD,
-  Custom,
+  CustomMethod,
   Skip
 )
 import Edda as E
@@ -445,7 +445,7 @@ method_to_lower DELETE = "delete"
 method_to_lower PATCH = "patch"
 method_to_lower OPTIONS = "options"
 method_to_lower HEAD = "head"
-method_to_lower (Custom s) = String.to_lower s
+method_to_lower (CustomMethod s) = String.to_lower s
 
 fun param_to_json : ParamMeta -> Json
 param_to_json p =

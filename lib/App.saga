@@ -9,6 +9,11 @@ import Edda.Request (
   to_handler_with
 )
 import Edda.Response (not_found)
+import Edda.Security (
+  UseSecurityHeadersConfig,
+  SecurityHeadersDefaults,
+  apply_security_headers_config
+)
 import SagaHttp.Http as Http (
   Config,
   Response,
@@ -21,7 +26,7 @@ type ServerEventHandler = ServerEventHandler (Handler Server)
 
 #@ Root Edda application configuration.
 opaque type App =
-  | App Config RequestParserOptions (RequestParserOptions -> Http.Request -> Response) (Maybe ServerEventHandler)
+  | App Config RequestParserOptions UseSecurityHeadersConfig (RequestParserOptions -> Http.Request -> Response) (Maybe ServerEventHandler)
 
 #@ A running Edda server.
 opaque type RunningApp =
@@ -35,43 +40,53 @@ default_config = Http.default_config
 #@ fallback route.
 pub fun create_app : App
 create_app =
-  App default_config default_request_parser_options (fun _ _ -> not_found) Nothing
+  App default_config default_request_parser_options SecurityHeadersDefaults (fun _ _ -> not_found) Nothing
 
 #@ Set the app router.
 pub fun use_routes : (Request -> Response needs {RequestParserConfig})
   -> App
   -> App
-use_routes routes (App config options _ events) =
-  App config options (fun parser_options -> fun req ->
+use_routes routes (App config options policy _ events) =
+  App config options policy (fun parser_options -> fun req ->
     to_handler_with parser_options routes req) events
 
 #@ Set app-wide request parser options.
 pub fun use_options : RequestParserOptions -> App -> App
-use_options options (App config _ on_request events) =
-  App config options on_request events
+use_options options (App config _ policy on_request events) =
+  App config options policy on_request events
 
 #@ Set the full underlying HTTP server config.
 pub fun use_config : Config -> App -> App
-use_config config (App _ options on_request events) =
-  App config options on_request events
+use_config config (App _ options policy on_request events) =
+  App config options policy on_request events
 
 #@ Set the HTTP port.
 pub fun use_port : Int -> App -> App
-use_port port (App config options on_request events) =
-  App ({ config | port: port }) options on_request events
+use_port port (App config options policy on_request events) =
+  App ({ config | port: port }) options policy on_request events
+
+#@ Set the app-wide security header policy.
+#@
+#@ `create_app` uses `SecurityHeadersDefaults`. Pass `SecurityHeadersNone` to
+#@ opt out or `SecurityHeadersCustom config` to install an explicit policy.
+pub fun use_security_headers_policy : UseSecurityHeadersConfig -> App -> App
+use_security_headers_policy policy (App config options _ on_request events) =
+  App config options policy on_request events
 
 #@ Set the server event handler. If unset, `start` and `serve` discard server
 #@ events.
 pub fun use_server_events : Handler Server -> App -> App
-use_server_events events (App config options on_request _) =
-  App config options on_request (Just (ServerEventHandler events))
+use_server_events events (App config options policy on_request _) =
+  App config options policy on_request (Just (ServerEventHandler events))
 
 #@ Start an Edda app. Returns after the listener is bound.
 pub fun start : App -> Result RunningApp String
-start (App config options on_request events) = {
+start (App config options policy on_request events) = {
+  let request_handler =
+    fun req -> apply_security_headers_config policy (on_request options req)
   let run =
     fun () ->
-      case Http.serve config (on_request options) {
+      case Http.serve config request_handler {
         Err e -> Err e
         Ok handle -> Ok (RunningApp handle)
       }

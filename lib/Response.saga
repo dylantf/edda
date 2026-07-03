@@ -211,7 +211,7 @@ delete_cookie_with_checked name options resp =
   if valid_cookie_name name then Ok (delete_cookie_with name options resp)
   else Err (InvalidCookieName name)
 
-#@ CORS policy for `with_cors`.
+#@ CORS policy for `use_cors`.
 pub record CorsConfig {
   allow_origins: List String,
   allow_methods: List Method,
@@ -235,12 +235,12 @@ default_cors_config = CorsConfig {
 }
 
 #@ Wrap an app with CORS response headers and preflight handling.
-pub fun with_cors : CorsConfig
+pub fun use_cors : CorsConfig
   -> (Request -> Response needs {..e})
   -> Request
   -> Response
   needs {..e}
-with_cors config app req =
+use_cors config app req =
   if is_cors_preflight req then cors_preflight_response config req
   else cors_actual_response config req (app req)
 

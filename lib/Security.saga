@@ -1,0 +1,127 @@
+module Edda.Security
+
+import Edda.Request (Request)
+import Edda.Response (with_header)
+import SagaHttp.Http as Http (Response)
+
+#@ Frame embedding policy for `X-Frame-Options`.
+pub type FrameOptions =
+  | FrameDeny
+  | FrameSameOrigin
+  deriving (Debug, Eq)
+
+#@ Strict Transport Security policy.
+pub record HstsConfig {
+  max_age: Int,
+  include_subdomains: Bool,
+  preload: Bool,
+} deriving (Debug, Eq)
+
+#@ Security headers emitted by `use_security_headers`.
+pub record SecurityHeadersConfig {
+  content_type_options: Bool,
+  frame_options: Maybe FrameOptions,
+  referrer_policy: Maybe String,
+  hsts: Maybe HstsConfig,
+} deriving (Debug, Eq)
+
+#@ App-level security header policy.
+pub type UseSecurityHeadersConfig =
+  | SecurityHeadersNone
+  | SecurityHeadersDefaults
+  | SecurityHeadersCustom SecurityHeadersConfig
+  deriving (Debug, Eq)
+
+#@ Default HSTS policy for HTTPS apps that explicitly opt in.
+pub fun default_hsts_config : HstsConfig
+default_hsts_config = HstsConfig {
+  max_age: 31536000,
+  include_subdomains: True,
+  preload: False,
+}
+
+#@ Conservative default security headers.
+#@
+#@ HSTS is disabled by default because it is an HTTPS deployment policy.
+pub fun default_security_headers_config : SecurityHeadersConfig
+default_security_headers_config = SecurityHeadersConfig {
+  content_type_options: True,
+  frame_options: Just FrameSameOrigin,
+  referrer_policy: Just "strict-origin-when-cross-origin",
+  hsts: Nothing,
+}
+
+#@ Apply the configured app-level security header policy to a response.
+pub fun apply_security_headers_config : UseSecurityHeadersConfig
+  -> Response
+  -> Response
+apply_security_headers_config option resp = case option {
+  SecurityHeadersNone -> resp
+  SecurityHeadersDefaults -> apply_security_headers default_security_headers_config resp
+  SecurityHeadersCustom config -> apply_security_headers config resp
+}
+
+#@ Add security headers to a handler's response.
+pub fun use_security_headers : SecurityHeadersConfig
+  -> (Request -> Response needs {..e})
+  -> Request
+  -> Response
+  needs {..e}
+use_security_headers config app req =
+  apply_security_headers config (app req)
+
+#@ Add security headers to a response, without replacing existing headers.
+pub fun apply_security_headers : SecurityHeadersConfig -> Response -> Response
+apply_security_headers config resp =
+  resp
+  |> add_content_type_options config
+  |> add_frame_options config
+  |> add_referrer_policy config
+  |> add_hsts config
+
+fun add_content_type_options : SecurityHeadersConfig -> Response -> Response
+add_content_type_options config resp =
+  if config.content_type_options then add_header_default "X-Content-Type-Options" "nosniff" resp
+  else resp
+
+fun add_frame_options : SecurityHeadersConfig -> Response -> Response
+add_frame_options config resp = case config.frame_options {
+  Just value -> add_header_default "X-Frame-Options" (frame_options_header value) resp
+  Nothing -> resp
+}
+
+fun add_referrer_policy : SecurityHeadersConfig -> Response -> Response
+add_referrer_policy config resp = case config.referrer_policy {
+  Just value -> add_header_default "Referrer-Policy" value resp
+  Nothing -> resp
+}
+
+fun add_hsts : SecurityHeadersConfig -> Response -> Response
+add_hsts config resp = case config.hsts {
+  Just value -> add_header_default "Strict-Transport-Security" (hsts_header value) resp
+  Nothing -> resp
+}
+
+fun add_header_default : String -> String -> Response -> Response
+add_header_default name value resp = case Http.find_header name resp.headers {
+  Just _ -> resp
+  Nothing -> with_header name value resp
+}
+
+fun frame_options_header : FrameOptions -> String
+frame_options_header value = case value {
+  FrameDeny -> "DENY"
+  FrameSameOrigin -> "SAMEORIGIN"
+}
+
+fun hsts_header : HstsConfig -> String
+hsts_header config =
+  "max-age="
+  <> show config.max_age
+  <> bool_directive config.include_subdomains "includeSubDomains"
+  <> bool_directive config.preload "preload"
+
+fun bool_directive : Bool -> String -> String
+bool_directive enabled value =
+  if enabled then "; " <> value
+  else ""

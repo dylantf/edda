@@ -9,7 +9,7 @@ import Edda (
   OPTIONS,
   CorsConfig,
   default_cors_config,
-  with_cors
+  use_cors
 )
 import SagaHttp.Http as Http (Response)
 
@@ -52,7 +52,7 @@ tests () = {
       let response =
         req GET "/resource"
         |> with_header "Origin" "https://app.example"
-        |> with_cors cors_config app
+        |> use_cors cors_config app
       assert_eq response.status 200
       assert_eq (header "access-control-allow-origin" response) (Just "https://app.example")
       assert_eq (header "vary" response) (Just "Origin")
@@ -60,7 +60,7 @@ tests () = {
     })
 
     test "leaves same-origin style requests alone" (fun () -> {
-      let response = with_cors cors_config app (req GET "/resource")
+      let response = use_cors cors_config app (req GET "/resource")
       assert_eq response.status 200
       assert_eq (header "access-control-allow-origin" response) Nothing
     })
@@ -71,7 +71,7 @@ tests () = {
         |> with_header "Origin" "https://app.example"
         |> with_header "Access-Control-Request-Method" "POST"
         |> with_header "Access-Control-Request-Headers" "Content-Type, Authorization"
-        |> with_cors cors_config app
+        |> use_cors cors_config app
       assert_eq response.status 204
       assert_eq (header "access-control-allow-origin" response) (Just "https://app.example")
       assert_eq (header "access-control-allow-methods" response) (Just "GET, POST")
@@ -84,7 +84,7 @@ tests () = {
         req OPTIONS "/resource"
         |> with_header "Origin" "https://evil.example"
         |> with_header "Access-Control-Request-Method" "POST"
-        |> with_cors cors_config app
+        |> use_cors cors_config app
       assert_eq response.status 204
       assert_eq (header "access-control-allow-origin" response) Nothing
       assert_eq (header "access-control-allow-methods" response) Nothing
@@ -98,7 +98,7 @@ tests () = {
       let response =
         req GET "/resource"
         |> with_header "Origin" "https://app.example"
-        |> with_cors config app
+        |> use_cors config app
       assert_eq (header "access-control-allow-origin" response) (Just "https://app.example")
       assert_eq (header "access-control-allow-credentials" response) (Just "true")
       assert_eq (header "vary" response) (Just "Origin")

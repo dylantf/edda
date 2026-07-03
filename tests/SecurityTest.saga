@@ -1,0 +1,81 @@
+module SecurityTest
+
+import Std.Test (Testing, describe, test, assert_eq)
+import Edda (
+  Request,
+  Method,
+  GET,
+  SecurityHeadersDefaults,
+  SecurityHeadersNone,
+  SecurityHeadersCustom,
+  FrameDeny,
+  default_security_headers_config,
+  default_hsts_config,
+  apply_security_headers_config,
+  use_security_headers,
+  with_header
+)
+import SagaHttp.Http as Http (Response)
+
+fun req : Method -> String -> Request
+req method path = Request {
+  method: method,
+  path: path,
+  original_path: path,
+  query: Nothing,
+  matches: [],
+  params: [],
+  headers: [],
+  body: Nothing,
+}
+
+fun header : String -> Response -> Maybe String
+header name response = Http.find_header name response.headers
+
+fun app : Request -> Response
+app _ = Http.text 200 "ok"
+
+pub fun tests : Unit -> Unit needs {Testing}
+tests () = {
+  describe "Security headers" (fun () -> {
+    test "SecurityHeadersDefaults emits conservative headers without HSTS" (fun () -> {
+      let resp = apply_security_headers_config SecurityHeadersDefaults (Http.text 200 "ok")
+      assert_eq (header "x-content-type-options" resp) (Just "nosniff")
+      assert_eq (header "x-frame-options" resp) (Just "SAMEORIGIN")
+      assert_eq (header "referrer-policy" resp) (Just "strict-origin-when-cross-origin")
+      assert_eq (header "strict-transport-security" resp) Nothing
+    })
+
+    test "SecurityHeadersNone leaves responses unchanged" (fun () -> {
+      let resp = apply_security_headers_config SecurityHeadersNone (Http.text 200 "ok")
+      assert_eq (header "x-content-type-options" resp) Nothing
+      assert_eq (header "x-frame-options" resp) Nothing
+      assert_eq (header "referrer-policy" resp) Nothing
+    })
+
+    test "SecurityHeadersCustom can enable HSTS and change frame policy" (fun () -> {
+      let config = {
+        default_security_headers_config |
+        frame_options: Just FrameDeny,
+        hsts: Just default_hsts_config,
+      }
+      let resp = apply_security_headers_config (SecurityHeadersCustom config) (Http.text 200 "ok")
+      assert_eq (header "x-frame-options" resp) (Just "DENY")
+      assert_eq (header "strict-transport-security" resp) (Just "max-age=31536000; includeSubDomains")
+    })
+
+    test "security headers do not replace existing route headers" (fun () -> {
+      let resp =
+        Http.text 200 "ok"
+        |> with_header "X-Frame-Options" "DENY"
+        |> apply_security_headers_config SecurityHeadersDefaults
+      assert_eq (header "x-frame-options" resp) (Just "DENY")
+    })
+
+    test "use_security_headers wraps handlers" (fun () -> {
+      let response = use_security_headers default_security_headers_config app (req GET "/")
+      assert_eq response.status 200
+      assert_eq (header "x-content-type-options" response) (Just "nosniff")
+    })
+  })
+}

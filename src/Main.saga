@@ -16,7 +16,7 @@ import Edda (
   OPTIONS,
   CorsConfig,
   default_cors_config,
-  with_cors,
+  use_cors,
   mount,
   choose,
   static_dir,
@@ -58,7 +58,7 @@ router req = choose [
   mount "/errors" Errors.app,
   mount "/form" Form.app,
   mount "/session" Session.app,
-  mount "/json" (with_cors json_cors JsonApi.app),
+  mount "/json" (use_cors json_cors JsonApi.app),
   mount "/spec" Spec.app,
   fun r -> home r,
 ] req with {fs}
