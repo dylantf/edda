@@ -1,7 +1,8 @@
 module Edda.Middleware
 
+import Std.Process (catch_panic)
 import Edda.Request (Request)
-import SagaHttp.Http (Response)
+import SagaHttp.Http (Response, text)
 
 #@ Transform the request before passing it to a handler.
 pub fun use_request : (Request -> Request)
@@ -20,3 +21,25 @@ pub fun use_response : (Response -> Response)
   needs {..e}
 use_response f inner req =
   f (inner req)
+
+#@ Default panic response for `use_panic_recovery`.
+#@
+#@ This includes the panic message, which is useful during development. Apps
+#@ can pass their own recovery function to hide details in production.
+pub fun default_panic_response : String -> Response
+default_panic_response message =
+  text 500 $"internal error: {message}"
+
+#@ Catch panics from the inner handler and turn them into responses.
+#@
+#@ This is opt-in. Place timing/logging wrappers outside this one if they
+#@ should observe recovered 500 responses.
+pub fun use_panic_recovery : (String -> Response)
+  -> (Request -> Response needs {..e})
+  -> Request
+  -> Response
+  needs {..e}
+use_panic_recovery recover inner req = case catch_panic (fun () -> inner req) {
+  Ok resp -> resp
+  Err message -> recover message
+}

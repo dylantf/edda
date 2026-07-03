@@ -41,7 +41,7 @@ perform any effects of their own. Compose them with normal function
 application:
 
 ```saga
-with_logging (with_panic_recovery app) req
+with_logging (use_panic_recovery default_panic_response app) req
 ```
 
 For the two most common pure wrapping cases, Edda provides small helpers:
@@ -86,12 +86,7 @@ For sub-apps or explicit wrapping, use `use_security_headers`.
 ### Example: panic recovery
 
 ```saga
-fun with_panic_recovery : (Request -> Response needs {..e})
-                       -> Request -> Response needs {..e}
-with_panic_recovery inner req = case catch_panic (fun () -> inner req) {
-  Ok resp -> resp
-  Err msg -> text 500 $"internal error: {msg}"
-}
+use_panic_recovery default_panic_response app req
 ```
 
 Catches both Saga `panic` and native BEAM exceptions, so it's safe to

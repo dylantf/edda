@@ -25,13 +25,13 @@ next, deferred, or intentionally punted.
   `use_response`, and contextual-effect examples.
 - [x] Security headers default policy and `use_security_headers` wrapper, with
   app-level `use_security_headers_policy` opt-out/customization.
+- [x] Panic recovery wrapper: `use_panic_recovery` and
+  `default_panic_response`, used by the error demo.
 - [x] In-process `Std.Test` harness covering router, requests, responses,
   JSON, CORS, static files, signed cookies, middleware, and specs.
 
 ## Near-Term Slices
 
-- [ ] Panic recovery helper: decide whether `with_panic_recovery` should move
-  from demo pattern into a small library helper.
 - [ ] Request URL shape: decide whether Edda should expose a richer URL/request
   target record instead of `path`, `original_path`, and raw `query`.
 - [ ] Language/content negotiation follow-up: parse `Accept-Language` and add

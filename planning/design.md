@@ -921,7 +921,7 @@ express. Worth recording because they shaped the shape of things.
    readable instead of a single dispatch table.
 5. **`catch_panic` over BEAM exceptions** — Saga's `panic` was caught
    cleanly, but native BEAM exceptions (`badarith` from `10 / 0`, etc.)
-   weren't surfaced as `Err`, so `with_panic_recovery` crashed instead
+   weren't surfaced as `Err`, so the panic-recovery wrapper crashed instead
    of producing a 500. Fixed; the panic-recovery wrap is now safe to
    put at the top of any app.
 6. **Internal modules of a library dep** — a library's exposed module

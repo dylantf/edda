@@ -1,9 +1,16 @@
 module Demo.ErrorMiddleware
 
 import Std.IO (console, println)
-import Std.Process (catch_panic)
 import Std.Time
-import Edda (Request, GET, route, choose, param)
+import Edda (
+  Request,
+  GET,
+  route,
+  choose,
+  param,
+  use_panic_recovery,
+  default_panic_response
+)
 import SagaHttp.Http (Response, text)
 
 # Domain error variants. Each maps to a specific HTTP status at the boundary.
@@ -52,18 +59,10 @@ divide_by_zero _ = {
   text 200 $"result: {result}"
 }
 
-# Turns panics into 500 responses
-fun with_panic_recovery : (Request -> Response needs {..e}) -> Request -> Response
-  needs {..e}
-with_panic_recovery inner req = case catch_panic (fun () -> inner req) {
-  Ok resp -> resp
-  Err msg -> text 500 $"internal error: {msg}"
-}
-
 pub fun app : Request -> Response
 app req = {
   let rid = show (Time.monotonic_ms ())
-  with_panic_recovery (choose [
+  use_panic_recovery default_panic_response (choose [
     route GET "/items/:id" show_item,
     route GET "/conflict" always_conflict,
     route GET "/oops" oops,

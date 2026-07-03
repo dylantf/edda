@@ -84,8 +84,8 @@ process dies and the client gets a dropped connection. That's
 sometimes what you want, but usually not — clients see a connection
 error instead of a status code.
 
-For a clean 500 instead, wrap the app with `with_panic_recovery`. See
-[error handling](error-handling.md#with_panic_recovery-for-the-unexpected)
+For a clean 500 instead, wrap the app with `use_panic_recovery`. See
+[error handling](error-handling.md#use_panic_recovery-for-the-unexpected)
 for the pattern. `catch_panic` handles both Saga `panic`s and native
 BEAM exceptions (`badarith`, `badmatch`, ...), so a single wrap covers
 both.

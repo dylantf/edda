@@ -11,7 +11,7 @@ Most real apps end up wanting two distinct things:
    into a 500 rather than crashing the request handler.
 
 Edda doesn't add machinery for either. Both fall out of effects: a
-typed `Fail` effect for the first, a `with_panic_recovery` wrap
+typed `Fail` effect for the first, a `use_panic_recovery` wrap
 around the app for the second.
 
 ## Typed `Fail` for expected errors
@@ -198,19 +198,14 @@ The lesson: don't think of `fail!` as "early return." Think of it as
 listener decides if that emission is fatal — and if it isn't, the
 same emission shows up downstream as ordinary data.
 
-## `with_panic_recovery` for the unexpected
+## `use_panic_recovery` for the unexpected
 
 The `Fail` effect handles errors you *anticipated*. For everything
 else — bugs, native exceptions, divide-by-zero — wrap the app in a
 panic recovery handler:
 
 ```saga
-fun with_panic_recovery : (Request -> Response needs {..e})
-                       -> Request -> Response needs {..e}
-with_panic_recovery inner req = case catch_panic (fun () -> inner req) {
-  Ok resp -> resp
-  Err msg -> text 500 $"internal error: {msg}"
-}
+use_panic_recovery default_panic_response app req
 ```
 
 `catch_panic` is row-polymorphic, so the wrap composes with anything
@@ -219,7 +214,7 @@ inside it. Apply it at the top of an app:
 ```saga
 pub fun app : Request -> Response
 app req = {
-  with_panic_recovery (choose [
+  use_panic_recovery default_panic_response (choose [
     route GET "/items/:id" show_item,
     route GET "/oops"      oops,        # panic "intentional bug"
     route GET "/divide"    divide,      # 10 / 0
@@ -243,7 +238,7 @@ Together, the two patterns give you a clean two-tier story:
 | Kind of failure                | Mechanism                                      | Response shape                            |
 | ------------------------------ | ---------------------------------------------- | ----------------------------------------- |
 | Expected (typed domain errors) | `fail!` on a variant, mapped at the boundary   | Whatever status the variant maps to (400, 404, 409, ...) |
-| Unexpected (bugs, exceptions)  | `with_panic_recovery` wrap around the app      | 500 with a generic message                |
+| Unexpected (bugs, exceptions)  | `use_panic_recovery` wrap around the app       | 500 with a generic message                |
 
 The first is for cases you *want* the type system to make you handle.
 The second is for cases the type system can't see.

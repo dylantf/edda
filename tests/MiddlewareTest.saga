@@ -7,6 +7,8 @@ import Edda (
   GET,
   use_request,
   use_response,
+  use_panic_recovery,
+  default_panic_response,
   with_header
 )
 import SagaHttp.Http as Http (Response)
@@ -55,6 +57,32 @@ tests () = {
       assert_eq resp.status 200
       assert_eq (body_text resp) "/resource"
       assert_eq (header "x-middleware" resp) (Just "seen")
+    })
+
+    test "use_panic_recovery passes through normal responses" (fun () -> {
+      let resp =
+        use_panic_recovery default_panic_response path_app (req GET "/ok")
+      assert_eq resp.status 200
+      assert_eq (body_text resp) "/ok"
+    })
+
+    test "use_panic_recovery turns panics into responses" (fun () -> {
+      let app = use_panic_recovery default_panic_response (fun _ ->
+        panic "boom")
+      let resp = app (req GET "/panic")
+      assert_eq resp.status 500
+      assert_eq (body_text resp) "internal error: boom"
+    })
+
+    test "wrappers call the downstream handler once when composed" (fun () -> {
+      let app =
+        path_app
+        |> use_panic_recovery default_panic_response
+        |> use_response (with_header "X-Outer" "seen")
+      let resp = app (req GET "/once")
+      assert_eq resp.status 200
+      assert_eq (body_text resp) "/once"
+      assert_eq (header "x-outer" resp) (Just "seen")
     })
   })
 }

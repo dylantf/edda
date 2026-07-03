@@ -192,7 +192,7 @@ The demo server listens on `http://localhost:8080`.
 - [Middleware](middleware.md) — the three shapes and when to reach for
   which.
 - [Error handling](error-handling.md) — typed `Fail` for early exit,
-  plus `with_panic_recovery` for the unexpected.
+  plus `use_panic_recovery` for the unexpected.
 - [JSON](json.md) — `Edda.Json` for typed request and response bodies.
 - [Runtime model](runtime-model.md) — one BEAM process per request,
   what falls out of it, and the supervision / cleanup patterns it
