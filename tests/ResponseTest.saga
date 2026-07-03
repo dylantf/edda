@@ -12,6 +12,8 @@ import Edda (
   with_headers,
   replace_header,
   content_type,
+  vary,
+  vary_many,
   octet_stream,
   default_session_cookie_options,
   secure_session_cookie_options,
@@ -99,6 +101,20 @@ tests () = {
         ("x-trace", "three"),
         ("Content-Type", "text/plain"),
       ]
+    })
+
+    test "vary appends response dimensions without duplicates" (fun () -> {
+      let resp =
+        empty_response 200
+        |> vary "Accept-Language"
+        |> vary_many ["Accept-Encoding", "accept-language"]
+      assert_eq (header "vary" resp) (Just "Accept-Language, Accept-Encoding")
+
+      let wildcard =
+        empty_response 200
+        |> with_header "Vary" "*"
+        |> vary "Accept-Language"
+      assert_eq (header "vary" wildcard) (Just "*")
     })
 
     test "session cookie option presets are conservative for app sessions" (fun () -> {

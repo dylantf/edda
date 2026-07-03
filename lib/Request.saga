@@ -117,6 +117,15 @@ pub record EncodingRange {
   quality: Int,
 } deriving (Eq, Debug)
 
+#@ A parsed `Accept-Language` language range.
+#@
+#@ `quality` is an integer from `0` to `1000`, matching HTTP's q-value
+#@ precision where `1000` means `q=1.0`.
+pub record LanguageRange {
+  tag: String,
+  quality: Int,
+} deriving (Eq, Debug)
+
 #@ Look up a captured path parameter by name.
 #@ If nested routes reuse a parameter name, the innermost capture wins.
 pub fun param : String -> Request -> Maybe String
@@ -210,6 +219,31 @@ accepts_encoding encoding req = case preferred_content_encoding [encoding] req {
 pub fun preferred_content_encoding : List String -> Request -> Maybe String
 preferred_content_encoding offered req =
   preferred_content_encoding_loop (accept_encoding_ranges req) offered Nothing
+
+#@ Parse `Accept-Language` headers into ordered language ranges.
+#@
+#@ Missing `Accept-Language` means any language is acceptable.
+pub fun accept_language_ranges : Request -> List LanguageRange
+accept_language_ranges req = case header_values "accept-language" req {
+  [] -> [LanguageRange { tag: "*", quality: 1000 }]
+  values -> List.filter_map parse_language_range (List.flat_map split_header_list values)
+}
+
+#@ Return whether `language` is acceptable for the request.
+pub fun accepts_language : String -> Request -> Bool
+accepts_language language req = case preferred_language [language] req {
+  Just _ -> True
+  Nothing -> False
+}
+
+#@ Pick the best language tag from server-offered options.
+#@
+#@ Higher q-values win, then more specific matches, then the order of
+#@ `offered`. Comparisons are case-insensitive and the returned string is the
+#@ original offered value.
+pub fun preferred_language : List String -> Request -> Maybe String
+preferred_language offered req =
+  preferred_language_loop (accept_language_ranges req) offered Nothing
 
 #@ Decoded text form/query values. Preserves insertion order and duplicates.
 pub record FormValues {
@@ -933,6 +967,12 @@ record EncodingCandidate {
   specificity: Int,
 }
 
+record LanguageCandidate {
+  language: String,
+  quality: Int,
+  specificity: Int,
+}
+
 fun parse_accept_range : String -> Maybe AcceptRange
 parse_accept_range part = {
   let media_type = media_type_only part
@@ -949,6 +989,16 @@ parse_encoding_range part = {
   if encoding == "" then Nothing
   else Just (EncodingRange {
     encoding: encoding,
+    quality: accept_quality part,
+  })
+}
+
+fun parse_language_range : String -> Maybe LanguageRange
+parse_language_range part = {
+  let tag = String.to_lower (String.trim (first_header_part part))
+  if tag == "" then Nothing
+  else Just (LanguageRange {
+    tag: tag,
     quality: accept_quality part,
   })
 }
@@ -1038,6 +1088,29 @@ preferred_content_encoding_loop ranges offered best = case offered {
   }
 }
 
+fun preferred_language_loop : List LanguageRange
+  -> List String
+  -> Maybe LanguageCandidate
+  -> Maybe String
+preferred_language_loop ranges offered best = case offered {
+  [] -> case best {
+    Just candidate -> Just candidate.language
+    Nothing -> Nothing
+  }
+  language :: rest -> {
+    let next_best = case best_language_candidate ranges language {
+      Just candidate -> case best {
+        Just current ->
+          if language_candidate_better candidate current then Just candidate
+          else best
+        Nothing -> Just candidate
+      }
+      Nothing -> best
+    }
+    preferred_language_loop ranges rest next_best
+  }
+}
+
 fun best_accept_candidate : List AcceptRange -> String -> Maybe AcceptCandidate
 best_accept_candidate ranges content_type = case best_accept_candidate_loop ranges content_type Nothing {
   Just candidate ->
@@ -1122,6 +1195,41 @@ best_encoding_candidate_loop ranges encoding best = case ranges {
   }
 }
 
+fun best_language_candidate : List LanguageRange -> String -> Maybe LanguageCandidate
+best_language_candidate ranges language = case best_language_candidate_loop ranges language Nothing {
+  Just candidate ->
+    if candidate.quality > 0 then Just candidate
+    else Nothing
+  Nothing -> Nothing
+}
+
+fun best_language_candidate_loop : List LanguageRange
+  -> String
+  -> Maybe LanguageCandidate
+  -> Maybe LanguageCandidate
+best_language_candidate_loop ranges language best = case ranges {
+  [] -> best
+  range :: rest -> {
+    let specificity = language_specificity range.tag language
+    let next_best =
+      if specificity >= 0 then {
+        let candidate = LanguageCandidate {
+          language: language,
+          quality: range.quality,
+          specificity: specificity,
+        }
+        case best {
+          Just current ->
+            if more_specific_language_candidate candidate current then Just candidate
+            else best
+          Nothing -> Just candidate
+        }
+      }
+      else best
+    best_language_candidate_loop rest language next_best
+  }
+}
+
 fun implicit_identity_candidate : String -> List EncodingRange -> Maybe EncodingCandidate
 implicit_identity_candidate encoding ranges =
   if encoding == "identity" && implicit_identity_quality ranges > 0 then Just (EncodingCandidate {
@@ -1147,6 +1255,12 @@ encoding_candidate_better candidate current =
     || (candidate.quality == current.quality
       && candidate.specificity > current.specificity)
 
+fun language_candidate_better : LanguageCandidate -> LanguageCandidate -> Bool
+language_candidate_better candidate current =
+  candidate.quality > current.quality
+    || (candidate.quality == current.quality
+      && candidate.specificity > current.specificity)
+
 fun more_specific_accept_candidate : AcceptCandidate -> AcceptCandidate -> Bool
 more_specific_accept_candidate candidate current =
   candidate.specificity > current.specificity
@@ -1155,6 +1269,12 @@ more_specific_accept_candidate candidate current =
 
 fun more_specific_encoding_candidate : EncodingCandidate -> EncodingCandidate -> Bool
 more_specific_encoding_candidate candidate current =
+  candidate.specificity > current.specificity
+    || (candidate.specificity == current.specificity
+      && candidate.quality > current.quality)
+
+fun more_specific_language_candidate : LanguageCandidate -> LanguageCandidate -> Bool
+more_specific_language_candidate candidate current =
   candidate.specificity > current.specificity
     || (candidate.specificity == current.specificity
       && candidate.quality > current.quality)
@@ -1177,6 +1297,17 @@ accept_specificity range content_type = {
       else -1
     _ -> -1
   }
+}
+
+fun language_specificity : String -> String -> Int
+language_specificity range language = {
+  let r = String.to_lower range
+  let l = String.to_lower language
+  if r == "*" then 0
+  else if r == l then 3
+  else if String.starts_with (r <> "-") l then 2
+  else if String.starts_with (l <> "-") r then 1
+  else -1
 }
 
 fun media_type_only : String -> String

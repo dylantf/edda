@@ -854,12 +854,13 @@ secret from configuration.
 
 ### Content negotiation
 
-Core request negotiation helpers now cover the `Accept` and `Accept-Encoding`
-headers:
+Core request negotiation helpers now cover the `Accept`, `Accept-Encoding`,
+and `Accept-Language` headers:
 
 ```saga
 record AcceptRange { media_type: String, quality: Int }
 record EncodingRange { encoding: String, quality: Int }
+record LanguageRange { tag: String, quality: Int }
 
 accept_ranges              : Request -> List AcceptRange
 accepts                    : String -> Request -> Bool
@@ -867,16 +868,20 @@ preferred_content_type     : List String -> Request -> Maybe String
 accept_encoding_ranges     : Request -> List EncodingRange
 accepts_encoding           : String -> Request -> Bool
 preferred_content_encoding : List String -> Request -> Maybe String
+accept_language_ranges     : Request -> List LanguageRange
+accepts_language           : String -> Request -> Bool
+preferred_language         : List String -> Request -> Maybe String
 ```
 
 `quality` is represented as `0..1000` instead of a float. Missing `Accept`
-means `*/*`; missing `Accept-Encoding` means any encoding is allowed.
-`q=0` excludes a type or encoding, and specific ranges override wildcards.
-Selection picks by q-value, then specificity, then server-offered order.
-For encodings, `identity` is acceptable unless explicitly refused.
+means `*/*`; missing `Accept-Encoding` or `Accept-Language` means any value is
+allowed. `q=0` excludes a type, encoding, or language, and specific ranges
+override wildcards. Selection picks by q-value, then specificity, then
+server-offered order. For encodings, `identity` is acceptable unless explicitly
+refused.
 
-Still deferred: language negotiation and response helpers that automatically
-set `Vary`.
+Response helpers `vary` and `vary_many` append cache dimensions without
+duplicating existing names, and preserve `Vary: *`.
 
 ### Test harness
 

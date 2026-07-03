@@ -79,6 +79,28 @@ pub fun content_type : String -> Response -> Response
 content_type value resp =
   replace_header "Content-Type" value resp
 
+#@ Add a response header name to `Vary`, preserving existing values.
+#@
+#@ Existing names are compared case-insensitively. `Vary: *` is preserved
+#@ unchanged because it means the response varies on unspecified inputs.
+pub fun vary : String -> Response -> Response
+vary name resp = vary_many [name] resp
+
+#@ Add several response header names to `Vary`, without duplicates.
+pub fun vary_many : List String -> Response -> Response
+vary_many names resp = {
+  let wanted = List.filter (fun name -> String.trim name != "") names
+  case wanted {
+    [] -> resp
+    _ -> case Http.find_header "vary" resp.headers {
+      Just existing ->
+        if String.trim existing == "*" then resp
+        else replace_header "Vary" (String.join ", " (append_vary_names (split_vary existing) wanted)) resp
+      Nothing -> with_header "Vary" (String.join ", " wanted) resp
+    }
+  }
+}
+
 #@ Build a binary response with `application/octet-stream`.
 pub fun octet_stream : Int -> BitString -> Response
 octet_stream status body =
@@ -371,7 +393,7 @@ add_cors_origin_headers config req resp = case cors_origin_value config req {
     let with_origin = with_header "Access-Control-Allow-Origin" value resp
     let with_vary =
       if value == "*" then with_origin
-      else with_header "Vary" "Origin" with_origin
+      else vary "Origin" with_origin
     if config.allow_credentials then with_header "Access-Control-Allow-Credentials" "true" with_vary
     else with_vary
   }
@@ -417,3 +439,23 @@ fun add_cors_expose_headers : CorsConfig -> Response -> Response
 add_cors_expose_headers config resp =
   if List.is_empty config.expose_headers then resp
   else with_header "Access-Control-Expose-Headers" (String.join ", " config.expose_headers) resp
+
+fun split_vary : String -> List String
+split_vary value =
+  List.filter (fun name -> name != "") (List.map String.trim (String.split "," value))
+
+fun append_vary_names : List String -> List String -> List String
+append_vary_names existing names = case names {
+  [] -> existing
+  name :: rest -> {
+    let trimmed = String.trim name
+    let next =
+      if vary_contains trimmed existing then existing
+      else existing <> [trimmed]
+    append_vary_names next rest
+  }
+}
+
+fun vary_contains : String -> List String -> Bool
+vary_contains name existing =
+  List.any (fun current -> String.to_lower current == String.to_lower name) existing

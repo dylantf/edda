@@ -20,7 +20,8 @@ next, deferred, or intentionally punted.
   wildcard-origin handling.
 - [x] Static directory/file serving with content type, cache validators,
   `Last-Modified`, `ETag`, `HEAD`, and single byte ranges.
-- [x] Content negotiation for `Accept` and `Accept-Encoding`.
+- [x] Content negotiation for `Accept`, `Accept-Encoding`, and
+  `Accept-Language`, plus `Vary` response helpers.
 - [x] Request URL shape with preserved `RequestTarget`, `original_url`,
   `original_path`, raw `query`, `scheme`, `host`, `hostname`, and `port`.
 - [x] Middleware ergonomics: ordinary wrapper functions, `use_request`,
@@ -34,8 +35,6 @@ next, deferred, or intentionally punted.
 
 ## Near-Term Slices
 
-- [ ] Language/content negotiation follow-up: parse `Accept-Language` and add
-  helpers that set `Vary` consistently.
 - [ ] Docs pass: make guide/reference pages match the current API after the
   router, app, middleware, forms, static, and signed-cookie work.
 

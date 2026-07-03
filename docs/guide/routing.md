@@ -133,6 +133,31 @@ headers. The decoded helpers read parser limits from `RequestParserConfig`;
 custom app-wide policy, and the `*_with` helpers provide route-local parser
 options.
 
+## Content negotiation
+
+Edda can parse client preferences from `Accept`, `Accept-Encoding`, and
+`Accept-Language`:
+
+```saga
+preferred_content_type ["text/html", "application/json"] req
+preferred_content_encoding ["br", "gzip", "identity"] req
+preferred_language ["nb", "en"] req
+```
+
+Missing preference headers mean any offered value is acceptable. `q=0` marks a
+value unacceptable, and selection prefers higher q-values, then more specific
+matches, then the order of the server's offered list.
+
+If a response changes based on a request header, add the matching cache
+dimension:
+
+```saga
+html 200 "<h1>Hei!</h1>" |> vary "Accept-Language"
+```
+
+`vary` and `vary_many` append to `Vary` without duplicating existing names, and
+preserve `Vary: *`.
+
 ## `group`: inline nesting
 
 `group` matches a path prefix and runs inner routes against the

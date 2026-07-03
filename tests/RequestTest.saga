@@ -8,13 +8,16 @@ import Edda (
   POST,
   AcceptRange,
   EncodingRange,
+  LanguageRange,
   MultipartFileTooLarge,
   MultipartText,
   UrlEncodedFieldValueTooLarge,
   UrlEncodedTotalTooLarge,
   accept_encoding_ranges,
+  accept_language_ranges,
   accept_ranges,
   accepts_encoding,
+  accepts_language,
   accepts,
   default_multipart_options,
   default_request_parser_options,
@@ -35,6 +38,7 @@ import Edda (
   multipart_file,
   preferred_content_encoding,
   preferred_content_type,
+  preferred_language,
   RequestParserConfig,
   sanitize_filename
 )
@@ -291,6 +295,44 @@ tests () = {
           |> with_header "Accept-Encoding" "gzip;q=1, *;q=0"
       assert_eq (accepts_encoding "identity" request) False
       assert_eq (preferred_content_encoding ["identity", "gzip"] request) (Just "gzip")
+    })
+
+    test "missing Accept-Language accepts any offered language" (fun () -> {
+      let request = req POST "/resource"
+      assert_eq (accept_language_ranges request) [
+        LanguageRange { tag: "*", quality: 1000 },
+      ]
+      assert_eq (accepts_language "en" request) True
+      assert_eq (preferred_language ["nb", "en"] request) (Just "nb")
+    })
+
+    test "Accept-Language parses q-values and chooses preferred language" (fun () -> {
+      let request =
+        req POST "/resource"
+          |> with_header "Accept-Language" "en-US,en;q=0.9,nb;q=0.7,fr;q=0"
+      assert_eq (accept_language_ranges request) [
+        LanguageRange { tag: "en-us", quality: 1000 },
+        LanguageRange { tag: "en", quality: 900 },
+        LanguageRange { tag: "nb", quality: 700 },
+        LanguageRange { tag: "fr", quality: 0 },
+      ]
+      assert_eq (preferred_language ["nb", "en"] request) (Just "en")
+      assert_eq (accepts_language "fr" request) False
+    })
+
+    test "preferred_language uses specificity to break q ties" (fun () -> {
+      let request =
+        req POST "/resource"
+          |> with_header "Accept-Language" "en;q=0.8, en-US;q=0.8"
+      assert_eq (preferred_language ["en-GB", "en-US"] request) (Just "en-US")
+    })
+
+    test "specific language q=0 overrides broader ranges" (fun () -> {
+      let request =
+        req POST "/resource"
+          |> with_header "Accept-Language" "en-US;q=0, en;q=1"
+      assert_eq (accepts_language "en-US" request) False
+      assert_eq (accepts_language "en-GB" request) True
     })
 
     test "sanitize_filename preserves spaces but rejects path-like names" (fun () -> {
