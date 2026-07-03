@@ -1,0 +1,62 @@
+module RequestShapeTest
+
+import Std.Test (Testing, describe, test, assert_eq)
+import Edda.Request as Req (GET, OriginTarget, AbsoluteTarget, from_http)
+import SagaHttp.Http as Http (Request, RequestTarget, Origin, Absolute, Http1_1)
+
+fun http_req : Http.RequestTarget -> List (String, String) -> Http.Request
+http_req target headers = Http.Request {
+  method: "GET",
+  path: "<<ignored by Edda>>",
+  target: target,
+  version: Http.Http1_1,
+  headers: headers,
+  body: Nothing,
+  peer: ("127.0.0.1", 12345),
+}
+
+pub fun tests : Unit -> Unit needs {Testing}
+tests () = {
+  describe "Request shape" (fun () -> {
+    test "from_http preserves origin target, original URL, and host details" (fun () -> {
+      let request =
+        Req.from_http (http_req (Http.Origin "/articles" (Just "page=1")) [
+          ("host", "example.com:8080"),
+        ])
+      assert_eq request.method Req.GET
+      assert_eq request.target (Req.OriginTarget "/articles" (Just "page=1"))
+      assert_eq request.path "/articles"
+      assert_eq request.original_path "/articles"
+      assert_eq request.original_url "/articles?page=1"
+      assert_eq request.query (Just "page=1")
+      assert_eq request.scheme Nothing
+      assert_eq request.host (Just "example.com:8080")
+      assert_eq request.hostname (Just "example.com")
+      assert_eq request.port (Just 8080)
+    })
+
+    test "from_http parses absolute-form targets for proxy-style requests" (fun () -> {
+      let request =
+        Req.from_http (http_req (Http.Absolute "https://example.com:8443/a/b?x=1") [])
+      assert_eq request.target (Req.AbsoluteTarget "https://example.com:8443/a/b?x=1")
+      assert_eq request.path "/a/b"
+      assert_eq request.original_path "/a/b"
+      assert_eq request.original_url "https://example.com:8443/a/b?x=1"
+      assert_eq request.query (Just "x=1")
+      assert_eq request.scheme (Just "https")
+      assert_eq request.host (Just "example.com:8443")
+      assert_eq request.hostname (Just "example.com")
+      assert_eq request.port (Just 8443)
+    })
+
+    test "from_http parses bracketed IPv6 host headers" (fun () -> {
+      let request =
+        Req.from_http (http_req (Http.Origin "/" Nothing) [
+          ("host", "[::1]:8080"),
+        ])
+      assert_eq request.host (Just "[::1]:8080")
+      assert_eq request.hostname (Just "::1")
+      assert_eq request.port (Just 8080)
+    })
+  })
+}

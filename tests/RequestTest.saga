@@ -3,8 +3,8 @@ module RequestTest
 import Std.BitString
 import Std.Test (Testing, describe, test, assert_eq)
 import Edda (
-  Request,
   Method,
+  GET,
   POST,
   AcceptRange,
   EncodingRange,
@@ -38,12 +38,19 @@ import Edda (
   RequestParserConfig,
   sanitize_filename
 )
+import Edda.Request as Req (Request, OriginTarget)
 
-fun req : Method -> String -> Request
-req method path = Request {
+fun req : Method -> String -> Req.Request
+req method path = Req.Request {
   method: method,
   path: path,
+  target: Req.OriginTarget path Nothing,
+  original_url: path,
   original_path: path,
+  scheme: Nothing,
+  host: Nothing,
+  hostname: Nothing,
+  port: Nothing,
   query: Nothing,
   matches: [],
   params: [],
@@ -51,18 +58,18 @@ req method path = Request {
   body: Nothing,
 }
 
-fun with_query : String -> Request -> Request
+fun with_query : String -> Req.Request -> Req.Request
 with_query value request = { request | query: Just value }
 
-fun with_header : String -> String -> Request -> Request
+fun with_header : String -> String -> Req.Request -> Req.Request
 with_header name value request =
   { request | headers: request.headers <> [(name, value)] }
 
-fun with_body : String -> Request -> Request
+fun with_body : String -> Req.Request -> Req.Request
 with_body value request =
   { request | body: Just (BitString.from_string value) }
 
-fun multipart_req : String -> Request
+fun multipart_req : String -> Req.Request
 multipart_req body =
   req POST "/upload"
     |> with_header "Content-Type" "multipart/form-data; boundary=\"abc\""

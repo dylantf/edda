@@ -3,7 +3,7 @@ module JsonTest
 import Std.BitString
 import Std.Fail (Fail)
 import Std.Test (Testing, describe, test, assert_eq)
-import Edda (Request, POST)
+import Edda (Request, POST, OriginTarget)
 import Edda.Json (json, body_json, BodyError)
 import SagaHttp.Http as Http (Response)
 import SagaJson as J
@@ -36,7 +36,13 @@ fun req_with_body : String -> Request
 req_with_body body = Request {
   method: POST,
   path: "/json",
+  target: OriginTarget "/json" Nothing,
+  original_url: "/json",
   original_path: "/json",
+  scheme: Nothing,
+  host: Nothing,
+  hostname: Nothing,
+  port: Nothing,
   query: Nothing,
   matches: [],
   params: [],

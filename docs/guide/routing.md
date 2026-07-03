@@ -92,6 +92,19 @@ when ordering or duplicate names matter.
 `Request` stays lean: it stores the raw path/query/header/body facts and route
 matching facts, while parsed convenience data is produced by helpers.
 
+The main request fields are:
+
+- `req.path`: current matcher path. `group` and `mount` strip matched prefixes.
+- `req.original_path`: original path from the wire.
+- `req.original_url`: original request target rendered as a URL-ish string,
+  including the raw query when present.
+- `req.target`: preserved HTTP request-target form: origin, absolute,
+  authority, or asterisk.
+- `req.scheme`, `req.host`, `req.hostname`, `req.port`: host details when
+  available from the `Host` header or an absolute/authority target.
+- `req.query`: raw query string without the leading `?`.
+- `req.params` and `req.matches`: accumulated route captures and match trace.
+
 ```saga
 header      "authorization" req
 query_param "page"          req

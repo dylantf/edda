@@ -21,6 +21,8 @@ next, deferred, or intentionally punted.
 - [x] Static directory/file serving with content type, cache validators,
   `Last-Modified`, `ETag`, `HEAD`, and single byte ranges.
 - [x] Content negotiation for `Accept` and `Accept-Encoding`.
+- [x] Request URL shape with preserved `RequestTarget`, `original_url`,
+  `original_path`, raw `query`, `scheme`, `host`, `hostname`, and `port`.
 - [x] Middleware ergonomics: ordinary wrapper functions, `use_request`,
   `use_response`, and contextual-effect examples.
 - [x] Security headers default policy and `use_security_headers` wrapper, with
@@ -32,8 +34,6 @@ next, deferred, or intentionally punted.
 
 ## Near-Term Slices
 
-- [ ] Request URL shape: decide whether Edda should expose a richer URL/request
-  target record instead of `path`, `original_path`, and raw `query`.
 - [ ] Language/content negotiation follow-up: parse `Accept-Language` and add
   helpers that set `Vary` consistently.
 - [ ] Docs pass: make guide/reference pages match the current API after the

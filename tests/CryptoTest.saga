@@ -6,6 +6,7 @@ import Std.Test (Testing, describe, test, assert_eq, assert_true)
 import Edda (
   Request,
   GET,
+  OriginTarget,
   InvalidCookieName,
   empty_response
 )
@@ -32,7 +33,13 @@ fun req_with_cookie : String -> String -> Request
 req_with_cookie name value = Request {
   method: GET,
   path: "/",
+  target: OriginTarget "/" Nothing,
+  original_url: "/",
   original_path: "/",
+  scheme: Nothing,
+  host: Nothing,
+  hostname: Nothing,
+  port: Nothing,
   query: Nothing,
   matches: [],
   params: [],

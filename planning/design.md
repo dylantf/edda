@@ -59,15 +59,26 @@ parsed convenience a web app might want. Reasons:
   cookies, form bodies, auth state, and app-specific context should be helper
   functions or effects unless they become truly universal.
 
-The target shape is roughly:
+The request shape is now:
 
 ```saga
+type RequestTarget =
+  | OriginTarget String (Maybe String)
+  | AbsoluteTarget String
+  | AuthorityTarget String
+  | AsteriskTarget
+
 record Request {
   method: Method,
-  # URL decomposition still needs more passes; initially query is raw.
-  path: String,          # current matcher view
-  original_path: String, # original request path
-  query: Maybe String,   # raw origin-form query, if present
+  path: String,            # current matcher view
+  target: RequestTarget,   # original HTTP request-target shape
+  original_url: String,    # request-target rendered as a URL-ish string
+  original_path: String,   # original request path
+  scheme: Maybe String,    # present for absolute-form targets
+  host: Maybe String,      # host header or absolute/authority target host
+  hostname: Maybe String,  # host without port
+  port: Maybe Int,
+  query: Maybe String,     # raw query, if present
   matches: List RouteMatch,
   params: List (String, String),
   headers: List (String, String),
@@ -81,11 +92,12 @@ record RouteMatch {
 }
 ```
 
-Eventually `original_path` plus `query` should likely become a fuller
-URL/request-target view: scheme/origin when present, host, port, path, query
-string, and fragment where the wire form provides them. `saga_http` already
-exposes `RequestTarget`; Edda needs to decide whether to wrap that directly or
-normalize it into an Edda-specific `Url` record.
+`RequestTarget` mirrors the HTTP request-line forms exposed by `saga_http`:
+origin-form for normal browser requests, absolute-form for proxy-style
+requests, authority-form for `CONNECT`, and asterisk-form for server-wide
+`OPTIONS *`. Edda normalizes the common pieces into `original_url`, `path`,
+`query`, `host`, `hostname`, and `port` so route handlers do not need to parse
+the target themselves.
 
 `params` is a list rather than a dict so nested matches can preserve duplicate
 names and ordering. The `param` helper returns the innermost matching value for
@@ -881,6 +893,8 @@ Current coverage:
 - `RequestTest`: query/form decoding, URL-encoded parser limits, cookies,
   filename sanitizing, quoted and extended multipart parameters, file parts,
   and multipart size limits.
+- `RequestShapeTest`: `from_http` adaptation, original URL fields,
+  request-target preservation, and host/port decomposition.
 - `ResponseTest`: response constructors, status/header mutators, redirects,
   HTML, and binary bodies.
 - `CorsTest`: CORS actual requests, preflight handling, disallowed origins,

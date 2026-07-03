@@ -21,7 +21,7 @@ pub type Method =
   | OPTIONS
   | HEAD
   | CustomMethod String
-  deriving (Eq)
+  deriving (Debug, Eq)
 
 impl Show for Method {
   show method = case method {
@@ -56,6 +56,14 @@ method_from_string s = {
 # Request
 # ---------------------------------------------------------------------------
 
+#@ The original HTTP request-target form from the request line.
+pub type RequestTarget =
+  | OriginTarget String (Maybe String)
+  | AbsoluteTarget String
+  | AuthorityTarget String
+  | AsteriskTarget
+  deriving (Debug, Eq)
+
 #@ A route or group segment that matched while routing the request.
 #@
 #@ `pattern` is the route/group pattern that matched at this level,
@@ -71,12 +79,19 @@ pub record RouteMatch {
 #@
 #@ `path` reflects the current matcher's view — inside a `group`, it has the
 #@ matched prefix stripped. `original_path` is always the unmodified path
-#@ from the wire, useful for logging and correlation. `query` is the raw
-#@ origin-form query string when present.
+#@ from the wire, useful for logging and correlation. `original_url` is the
+#@ request-target as sent on the request line. `query` is the raw query string
+#@ when present.
 pub record Request {
   method: Method,
   path: String,
+  target: RequestTarget,
+  original_url: String,
   original_path: String,
+  scheme: Maybe String,
+  host: Maybe String,
+  hostname: Maybe String,
+  port: Maybe Int,
   query: Maybe String,
   matches: List RouteMatch,
   params: List (String, String),
@@ -586,21 +601,184 @@ require_content_type expected req = case header "content-type" req {
 
 #@ Lift a SagaHttp.Http.Request into an Edda.Request.
 pub fun from_http : Http.Request -> Request
-from_http hr = Request {
-  method: method_from_string hr.method,
-  path: hr.path,
-  original_path: hr.path,
-  query: target_query hr.target,
-  matches: [],
-  params: [],
-  headers: hr.headers,
-  body: hr.body,
+from_http hr = {
+  let details = target_details hr.target (Http.find_header "host" hr.headers)
+  let (hostname, port) = split_host_port details.host
+  Request {
+    method: method_from_string hr.method,
+    path: details.path,
+    target: target_from_http hr.target,
+    original_url: details.original_url,
+    original_path: details.path,
+    scheme: details.scheme,
+    host: details.host,
+    hostname: hostname,
+    port: port,
+    query: details.query,
+    matches: [],
+    params: [],
+    headers: hr.headers,
+    body: hr.body,
+  }
 }
 
-fun target_query : Http.RequestTarget -> Maybe String
-target_query target = case target {
-  Http.Origin _ q -> q
-  _ -> Nothing
+record TargetDetails {
+  original_url: String,
+  scheme: Maybe String,
+  host: Maybe String,
+  path: String,
+  query: Maybe String,
+}
+
+fun target_from_http : Http.RequestTarget -> RequestTarget
+target_from_http target = case target {
+  Http.Origin path query -> OriginTarget path query
+  Http.Absolute uri -> AbsoluteTarget uri
+  Http.Authority authority -> AuthorityTarget authority
+  Http.Asterisk -> AsteriskTarget
+}
+
+fun target_details : Http.RequestTarget -> Maybe String -> TargetDetails
+target_details target host_header = case target {
+  Http.Origin path query -> TargetDetails {
+    original_url: path_with_query path query,
+    scheme: Nothing,
+    host: host_header,
+    path: path,
+    query: query,
+  }
+  Http.Absolute uri -> absolute_target_details uri
+  Http.Authority authority -> TargetDetails {
+    original_url: authority,
+    scheme: Nothing,
+    host: Just authority,
+    path: authority,
+    query: Nothing,
+  }
+  Http.Asterisk -> TargetDetails {
+    original_url: "*",
+    scheme: Nothing,
+    host: host_header,
+    path: "*",
+    query: Nothing,
+  }
+}
+
+fun absolute_target_details : String -> TargetDetails
+absolute_target_details uri = case String.split "://" uri {
+  scheme :: rest_parts -> {
+    let rest = String.join "://" rest_parts
+    let parsed = parse_absolute_remainder rest
+    TargetDetails {
+      original_url: uri,
+      scheme: Just scheme,
+      host: parsed.host,
+      path: parsed.path,
+      query: parsed.query,
+    }
+  }
+  _ -> TargetDetails {
+    original_url: uri,
+    scheme: Nothing,
+    host: Nothing,
+    path: uri,
+    query: Nothing,
+  }
+}
+
+fun path_with_query : String -> Maybe String -> String
+path_with_query path query = case query {
+  Just q -> path <> "?" <> q
+  Nothing -> path
+}
+
+fun parse_absolute_remainder : String -> TargetDetails
+parse_absolute_remainder rest = case String.split "/" rest {
+  [] -> TargetDetails {
+    original_url: rest,
+    scheme: Nothing,
+    host: Nothing,
+    path: "/",
+    query: Nothing,
+  }
+  [authority] -> authority_and_path authority
+  authority :: path_parts -> {
+    let (path, query) = split_path_query ("/" <> String.join "/" path_parts)
+    TargetDetails {
+      original_url: rest,
+      scheme: Nothing,
+      host: Just authority,
+      path: path,
+      query: query,
+    }
+  }
+}
+
+fun authority_and_path : String -> TargetDetails
+authority_and_path value = case String.split "?" value {
+  [authority] -> TargetDetails {
+    original_url: value,
+    scheme: Nothing,
+    host: Just authority,
+    path: "/",
+    query: Nothing,
+  }
+  authority :: query_parts -> TargetDetails {
+    original_url: value,
+    scheme: Nothing,
+    host: Just authority,
+    path: "/",
+    query: Just (String.join "?" query_parts),
+  }
+  [] -> TargetDetails {
+    original_url: value,
+    scheme: Nothing,
+    host: Nothing,
+    path: "/",
+    query: Nothing,
+  }
+}
+
+fun split_path_query : String -> (String, Maybe String)
+split_path_query value = case String.split "?" value {
+  [path] -> (path, Nothing)
+  path :: query_parts -> (path, Just (String.join "?" query_parts))
+  [] -> (value, Nothing)
+}
+
+fun split_host_port : Maybe String -> (Maybe String, Maybe Int)
+split_host_port host = case host {
+  Nothing -> (Nothing, Nothing)
+  Just value -> case parse_bracket_host value {
+    Just parsed -> parsed
+    Nothing -> parse_plain_host value
+  }
+}
+
+fun parse_bracket_host : String -> Maybe (Maybe String, Maybe Int)
+parse_bracket_host value =
+  if String.starts_with "[" value then case String.split "]" value {
+    inner :: rest_parts -> case rest_parts {
+      [] -> Nothing
+      _ -> {
+        let hostname = String.slice 1 (String.length inner) inner
+        let rest = String.join "]" rest_parts
+        let port = case rest {
+          ":" <> raw -> Int.parse raw
+          _ -> Nothing
+        }
+        Just (Just hostname, port)
+      }
+    }
+    _ -> Nothing
+  }
+  else Nothing
+
+fun parse_plain_host : String -> (Maybe String, Maybe Int)
+parse_plain_host value = case String.split ":" value {
+  [hostname] -> (Just hostname, Nothing)
+  [hostname, raw_port] -> (Just hostname, Int.parse raw_port)
+  _ -> (Just value, Nothing)
 }
 
 #@ Adapt an Edda app to the `Request -> Response` shape `SagaHttp.serve`

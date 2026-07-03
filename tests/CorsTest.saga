@@ -7,6 +7,7 @@ import Edda (
   GET,
   POST,
   OPTIONS,
+  OriginTarget,
   CorsConfig,
   default_cors_config,
   use_cors
@@ -17,7 +18,13 @@ fun req : Method -> String -> Request
 req method path = Request {
   method: method,
   path: path,
+  target: OriginTarget path Nothing,
+  original_url: path,
   original_path: path,
+  scheme: Nothing,
+  host: Nothing,
+  hostname: Nothing,
+  port: Nothing,
   query: Nothing,
   matches: [],
   params: [],
