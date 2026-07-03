@@ -1,3 +1,8 @@
+#@ Route matching and composition.
+#@
+#@ `route`, `choose`, `group`, and `mount` compose ordinary
+#@ `Request -> Response` handlers. Path captures accumulate in `req.params`,
+#@ and successful matches append to `req.matches`.
 module Edda.Router
 
 import Std.List
@@ -10,6 +15,11 @@ import SagaHttp.Http (Response, ResponseBody, text)
 # Skip effect — "this handler doesn't match, try the next one"
 # ---------------------------------------------------------------------------
 
+#@ Router fallthrough effect used by route-like handlers.
+#@
+#@ `skip! ()` means "try the next route". `method_not_allowed! methods` means
+#@ the path matched but the method did not, allowing `choose` to produce a 405
+#@ with an `Allow` header if no later route handles the request.
 pub effect Skip {
   fun skip : Unit -> a
   fun method_not_allowed : List Method -> a
@@ -88,6 +98,11 @@ route m pattern h req = case match_prefix (path_segments pattern) (path_segments
 # choose — try each route in order; first one that doesn't skip wins.
 # ---------------------------------------------------------------------------
 
+#@ Try routes in order and return the first one that does not skip.
+#@
+#@ If no path matches, returns `not_found`. If a path matches only with other
+#@ methods, returns `405 Method Not Allowed` with `Allow`. `OPTIONS` receives an
+#@ automatic empty response for matched paths.
 pub fun choose : List (Request -> Response needs {Skip, ..e})
   -> Request
   -> Response
@@ -185,7 +200,10 @@ append_method method methods =
 # ---------------------------------------------------------------------------
 
 #@ Match a path prefix and run the inner routes against the remainder.
-#@ Captured `:name` params accumulate and are visible to sub-routes.
+#@
+#@ Captured `:name` params accumulate and are visible to sub-routes. If the
+#@ prefix matches but no inner route matches, `group` skips so later outer
+#@ routes can still run.
 pub fun group : String
   -> List (Request -> Response needs {Skip, ..e})
   -> Request
@@ -213,8 +231,11 @@ group prefix routes req = {
 # mount — attach a sub-app at a prefix.
 # ---------------------------------------------------------------------------
 
-#@ Mount a sub-app at a prefix. Captured `:name` params accumulate and are
-#@ visible to the sub-app.
+#@ Mount a sub-app at a prefix.
+#@
+#@ Captured `:name` params accumulate and are visible to the sub-app. Unlike
+#@ `group`, the mounted app is terminal once the prefix matches: its own 404s
+#@ and 405s are returned directly.
 pub fun mount : String
   -> (Request -> Response needs {..e})
   -> Request

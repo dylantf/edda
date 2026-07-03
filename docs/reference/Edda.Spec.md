@@ -2,9 +2,11 @@
 title: Edda.Spec
 ---
 
-Experimental sidecar for endpoint specifications. The core router API is
-still `Edda.route`, `choose`, `group`, and `mount`; this module is a
-prototype for type-driven route contracts that can also emit OpenAPI.
+Experimental sidecar for endpoint specifications and OpenAPI output.
+
+The core router API is still `Edda.route`, `choose`, `group`, and `mount`;
+this module is a prototype for type-driven route contracts that can also
+emit OpenAPI.
 
 The builder produces a `RouteSchema`, which the router consumes for dispatch
 and a spec generator consumes for OpenAPI emission. One definition, two

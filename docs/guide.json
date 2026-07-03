@@ -31,6 +31,12 @@
       "group": "guide"
     },
     {
+      "slug": "forms-cookies-static",
+      "title": "Forms, cookies, and static files",
+      "description": "URL-encoded and multipart bodies, cookie helpers, signed cookies, and buffered static files.",
+      "group": "guide"
+    },
+    {
       "slug": "runtime-model",
       "title": "Runtime model",
       "description": "One BEAM process per request, what falls out of it (isolation, cheap concurrency, per-request state), and how supervision and cleanup plug in.",

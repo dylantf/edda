@@ -1,3 +1,8 @@
+#@ Request shape and request-side helpers.
+#@
+#@ Edda keeps `Request` lean: raw-ish HTTP facts, routing facts, buffered body
+#@ bytes, and explicit helper functions for parsed query strings, forms,
+#@ cookies, multipart bodies, and content negotiation.
 module Edda.Request
 
 import Std.Base (Show)
@@ -57,6 +62,9 @@ method_from_string s = {
 # ---------------------------------------------------------------------------
 
 #@ The original HTTP request-target form from the request line.
+#@
+#@ Normal browser requests use origin-form. Absolute-form is used by proxies,
+#@ authority-form by `CONNECT`, and asterisk-form by server-wide `OPTIONS *`.
 pub type RequestTarget =
   | OriginTarget String (Maybe String)
   | AbsoluteTarget String
@@ -245,7 +253,10 @@ pub fun preferred_language : List String -> Request -> Maybe String
 preferred_language offered req =
   preferred_language_loop (accept_language_ranges req) offered Nothing
 
-#@ Decoded text form/query values. Preserves insertion order and duplicates.
+#@ Decoded text form/query values.
+#@
+#@ Preserves insertion order and duplicate names, matching browser form
+#@ behavior for repeated fields like checkboxes or tags.
 pub record FormValues {
   entries: List (String, String),
 }
@@ -309,6 +320,9 @@ form_delete name values =
   { values | entries: List.filter (fun (k, _) -> k != name) values.entries }
 
 #@ A buffered file part from a multipart form.
+#@
+#@ `filename` is the client-provided filename. Use `sanitize_filename` before
+#@ treating it as a local basename.
 pub record MultipartFile {
   filename: String,
   content_type: Maybe String,
@@ -328,6 +342,9 @@ pub record MultipartFormValues {
 
 #@ Size policy for buffered multipart parsing.
 #@ `Nothing` means no Edda-level limit for that dimension.
+#@
+#@ Multipart is intentionally buffered for now; these limits protect the
+#@ current implementation until streaming upload support exists.
 pub record MultipartOptions {
   max_total_bytes: Maybe Int,
   max_part_count: Maybe Int,

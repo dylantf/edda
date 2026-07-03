@@ -32,11 +32,13 @@ next, deferred, or intentionally punted.
   `default_panic_response`, used by the error demo.
 - [x] In-process `Std.Test` harness covering router, requests, responses,
   JSON, CORS, static files, signed cookies, middleware, and specs.
+- [x] Docs pass covering guide pages and core reference pages for the current
+  router, app, request/response, forms, cookies, static, JSON, and middleware
+  APIs.
 
 ## Near-Term Slices
 
-- [ ] Docs pass: make guide/reference pages match the current API after the
-  router, app, middleware, forms, static, and signed-cookie work.
+- [ ] Pick the next feature slice.
 
 ## Deferred / Optional
 

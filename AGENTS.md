@@ -7,8 +7,8 @@ Edda is a Saga library plus a small demo server. Core library modules live in
 contains JSON helpers, and `Spec.saga` contains the experimental OpenAPI route
 schema builder. Demo applications live in `src/`, with `src/Main.saga` wiring
 the demo server and `src/Demo/*.saga` showing routing, middleware, errors,
-JSON, and specs. User-facing docs live in `docs/guide/` and generated-style API
-references live in `docs/reference/`. Design rationale and open questions are
+JSON, and specs. User-facing docs live in `docs/guide/`. API references live in
+`docs/reference/` and are auto-generated; do not edit them by hand. Design rationale and open questions are
 kept in `planning/design.md`. In-process regression tests live in `tests/` and
 exercise the public Edda API without starting a server.
 
@@ -20,6 +20,8 @@ exercise the public Edda API without starting a server.
   before submitting changes.
 - `saga test`: run the `Std.Test` suite in `tests/`. Use this for router,
   request parser, and response helper regressions.
+- `saga docs --output ./docs/reference`: regenerate API reference docs from
+  `#@` source comments. Do not edit generated reference files by hand.
 - `saga run`: run `src/Main.saga`, which starts the demo server defined in
   `project.toml`.
 - `nix develop`: enter the project development shell when working on systems
@@ -51,4 +53,5 @@ language help, use `~/projects/saga-website/public/llms.txt` as the guide index,
 Avoid reverting unrelated work. Treat `Edda.Spec` as experimental unless the
 task explicitly asks to stabilize it. If Saga hits an unexpected compiler panic
 or runtime panic, pause work and report it instead of working around it; those
-should be fixed in the compiler.
+should be fixed in the compiler. Never edit files under `docs/reference/`;
+update the source comments or generator instead.

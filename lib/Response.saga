@@ -1,3 +1,8 @@
+#@ Response constructors, header helpers, cookies, and CORS.
+#@
+#@ These helpers wrap the underlying `SagaHttp.Http.Response` shape without
+#@ hiding it. Use them for common response construction and header mutation,
+#@ and fall back to `SagaHttp.Http` directly when needed.
 module Edda.Response
 
 import Std.BitString
@@ -60,6 +65,8 @@ pub fun status : Int -> Response -> Response
 status code resp = { resp | status: code }
 
 #@ Append a response header without removing existing values.
+#@
+#@ Use this for repeated headers such as `Set-Cookie`.
 pub fun with_header : String -> String -> Response -> Response
 with_header name value resp =
   { resp | headers: resp.headers <> [(name, value)] }
@@ -234,6 +241,9 @@ delete_cookie_with_checked name options resp =
   else Err (InvalidCookieName name)
 
 #@ CORS policy for `use_cors`.
+#@
+#@ `allow_headers` controls preflight allow-list behavior. If it is empty,
+#@ Edda echoes the request's `Access-Control-Request-Headers` value.
 pub record CorsConfig {
   allow_origins: List String,
   allow_methods: List Method,
@@ -257,6 +267,10 @@ default_cors_config = CorsConfig {
 }
 
 #@ Wrap an app with CORS response headers and preflight handling.
+#@
+#@ Preflight `OPTIONS` requests are handled without calling the inner app.
+#@ Actual requests pass through and receive `Access-Control-*` response
+#@ headers when the request origin is allowed.
 pub fun use_cors : CorsConfig
   -> (Request -> Response needs {..e})
   -> Request

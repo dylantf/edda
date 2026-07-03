@@ -2,6 +2,11 @@
 title: Edda.Crypto
 ---
 
+Cookie signing helpers and crypto re-exports used by Edda.
+
+Signed cookies are tamper-evident but not encrypted. Store signing secrets
+in configuration and use `CookieSecrets` when rotating keys.
+
 ## Types
 
 ### CookieSecret
@@ -21,8 +26,10 @@ record CookieSecrets {
 }
 ```
 
-Signing secrets for key rotation. New cookies are signed with `current`;
-verification accepts `current` and every secret in `previous`.
+Signing secrets for key rotation.
+
+New cookies are signed with `current`; verification accepts `current` and
+every secret in `previous`.
 
 ### SignedCookieError
 
@@ -71,8 +78,8 @@ Build a non-rotating secret set from the current signing secret.
 fun cookie_secrets_with_previous : CookieSecret -> List CookieSecret -> CookieSecrets
 ```
 
-Build a rotating secret set. Signing uses `current`; verification also accepts
-`previous`.
+Build a rotating secret set. Signing uses `current`; verification also
+accepts `previous`.
 
 ### sign_cookie_value
 
@@ -169,3 +176,4 @@ fun set_signed_cookie_with_secrets_and_options : CookieSecrets -> String -> Stri
 ```
 
 Add a signed cookie with rotating secrets and explicit cookie options.
+

@@ -5,16 +5,19 @@ Edda is an effect-based web framework for Saga. It sits on top of
 router, request/response wrappers, and a few conventions for installing
 effects on your routes.
 
-> **Status: early but usable.** The core router and `Edda.Json` APIs are the
-> first stable slice. `Edda.Spec` is an experimental sidecar for type-driven
-> route contracts and OpenAPI generation, not the primary routing API.
+> **Status: early but usable.** The router, app root, request/response helpers,
+> forms, cookies, static files, CORS, and JSON APIs are the first stable slice.
+> `Edda.Spec` is an experimental sidecar for type-driven route contracts and
+> OpenAPI generation, not the primary routing API.
 
 ## What it gives you
 
 - A router (`route`, `choose`, `group`, `mount`) with capturing path
   parameters (`/users/:id`).
-- A pure `Request -> Response` boundary into `saga_http`, so your app
-  decides where effects are discharged.
+- An app root (`create_app`, `use_routes`, `start`, `wait`, `serve`) that wraps
+  `saga_http` while still letting your app decide where effects are discharged.
+- Lean request/response helpers: headers, cookies, forms, multipart uploads,
+  static files, content negotiation, redirects, and `Vary`.
 - Three composable middleware shapes — wrap functions, opt-in effect
   handlers, and ambient context handlers — all of which fall out of
   ordinary Saga features rather than a `Middleware` type.
@@ -43,7 +46,7 @@ what Edda has to add:
 | You want                                                           | Saga gives you                                                                                           | Edda adds                                                                                                                              |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Middleware                                                         | Effect handlers around a computation                                                                     | Nothing — there's no `Middleware` type. Three patterns ([wraps, opt-in, ambient](middleware.md)) fall out of how you install handlers. |
-| Request-scoped values (current user, request ID, JWT claims)       | A handler installed _per request_ that closes over the request                                           | A convention: write your own `from_http` boundary instead of `to_handler`. The handler is just a normal handler.                       |
+| Request-scoped values (current user, request ID, JWT claims)       | A handler installed _per request_ that closes over the request                                           | A convention: install the handler in your app/router boundary before passing it to `use_routes`.                                       |
 | Typed errors that map to HTTP statuses                             | A `Fail` effect plus an exhaustive handler at the boundary                                               | Nothing. Use the fail effect with an abort-early handler and let errors bubble up. The compiler ensures every variant gets mapped.     |
 | Scoped resources (open in route, auto-close at end)                | The `Scope` effect + `acquire_scoped! acquire release` pattern from the stdlib                           | Nothing. Install `run_scoped` once at the boundary; routes acquire whatever they want.                                                 |
 | Resource cleanup that survives errors and panics                   | A handler arm with a `finally { ... }` block — guaranteed to run on normal completion, abort, _or_ panic | Nothing. A scoped DB-pool handler with Just Works inside a route, with no framework support.                                           |
@@ -115,8 +118,8 @@ saga_json = { git = "https://github.com/dylantf/saga_json" }
 ```
 
 `saga_http` is the underlying server; `saga_json` is only needed if
-you use `Edda.Json`. Both are workspace siblings during the prototype
-phase.
+you use `Edda.Json`. During local framework development these may point at
+workspace paths instead of Git URLs.
 
 ## Hello world
 
@@ -155,7 +158,8 @@ Three things worth noticing:
 
 - **`router : Request -> Response`** — this small router is pure. Apps that use
   decoded form/query/multipart helpers may need `RequestParserConfig`; the
-  root `serve` helper supplies that for you.
+  app root supplies that for you. Any other app effects should be handled in
+  the function you pass to `use_routes`.
 - **`create_app |> use_routes router |> use_port port`** — builds the app root
   with defaults, then overrides the pieces this program cares about.
 - **`start app`** — starts the server and returns after the socket is bound.
@@ -185,6 +189,8 @@ The demo server listens on `http://localhost:8080`.
 - `/session/secret` is a protected route that redirects back to `/session`
   unless the demo session cookie is present.
 - `/static/cats/cat1.jpg` is served by the static-directory helper.
+- `/json/*` demonstrates JSON request/response helpers and CORS.
+- `/errors/*` demonstrates typed `Fail` and panic recovery.
 
 ## What's next
 
@@ -194,6 +200,8 @@ The demo server listens on `http://localhost:8080`.
 - [Error handling](error-handling.md) — typed `Fail` for early exit,
   plus `use_panic_recovery` for the unexpected.
 - [JSON](json.md) — `Edda.Json` for typed request and response bodies.
+- [Forms, cookies, and static files](forms-cookies-static.md) — body helpers,
+  signed cookies, and serving files.
 - [Runtime model](runtime-model.md) — one BEAM process per request,
   what falls out of it, and the supervision / cleanup patterns it
   enables.

@@ -1,0 +1,106 @@
+# Forms, Cookies, and Static Files
+
+This page covers the practical helpers that sit beside routing: decoded request
+bodies, cookies, signed cookies, and buffered file serving.
+
+## URL-Encoded Forms
+
+Use `form_values` for `application/x-www-form-urlencoded` request bodies and
+`query_values` for decoded query strings. Both return `FormValues`, which
+preserves insertion order and duplicate field names.
+
+```saga
+case form_values req {
+  Ok values -> case form_get "name" values {
+    Just name -> text 200 $"hello {name}"
+    Nothing -> text 400 "missing name"
+  }
+  Err _ -> text 400 "bad form"
+}
+```
+
+Use `form_get_all` for repeated names like checkbox groups or tags. Parser
+limits come from `RequestParserConfig`; `create_app` installs defaults, and
+`use_options` changes them app-wide.
+
+## Multipart Forms
+
+Use `multipart_values` for buffered `multipart/form-data`. It returns
+`MultipartFormValues`, whose entries are either `MultipartText String` or
+`MultipartFileValue MultipartFile`.
+
+```saga
+case multipart_values req {
+  Ok values -> case multipart_file "upload" values {
+    Just file -> text 200 $"received {file.filename}"
+    Nothing -> text 400 "missing file"
+  }
+  Err _ -> text 400 "bad multipart body"
+}
+```
+
+Multipart parsing is intentionally buffered for now. Size limits are enabled by
+default; use `use_options` or `multipart_values_with` to tune them. For saving
+client filenames, call `sanitize_filename` before treating a filename as a local
+basename.
+
+## Cookies
+
+`cookies req` parses all `Cookie` headers into ordered `(name, value)` pairs.
+`cookie "session" req` returns the first matching value.
+
+Response helpers append `Set-Cookie` headers:
+
+```saga
+text 200 "ok"
+|> set_cookie "theme" "dark"
+|> set_cookie_with "session" "abc" default_session_cookie_options
+```
+
+Use `delete_cookie` to expire a cookie. The checked variants validate cookie
+names and return `Result Response CookieError`.
+
+## Signed Cookies
+
+`Edda.Crypto` signs cookie values with HMAC. Signed cookies are tamper-evident,
+not encrypted.
+
+```saga
+let secret = cookie_secret "dev-only-secret"
+
+case signed_cookie secret "session" req {
+  Ok user -> text 200 $"welcome {user}"
+  Err _ -> redirect 303 "/login"
+}
+```
+
+For rotation, use `cookie_secrets_with_previous`; new cookies are signed with
+the current secret, while verification accepts previous secrets.
+
+## Static Files
+
+Serve a directory under a URL prefix:
+
+```saga
+choose [
+  static_dir "/static" "src/static",
+  route GET "/" home,
+] req
+```
+
+`static_dir` supports `GET` and `HEAD`, infers common content types, rejects
+unsafe path segments, emits `ETag` and `Last-Modified`, handles conditional
+requests, and supports single byte ranges.
+
+Use `static_dir_with` to set `Cache-Control` or disable index-file lookup:
+
+```saga
+let options = { default_static_options |
+  cache_control: Just "public, max-age=3600",
+}
+
+static_dir_with options "/assets" "priv/assets" req
+```
+
+Use `file_response` or `file_response_as` when a route needs to serve one known
+filesystem path.

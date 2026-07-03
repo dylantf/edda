@@ -1,3 +1,8 @@
+#@ Security header policy helpers.
+#@
+#@ `create_app` applies `SecurityHeadersDefaults` automatically. Applications
+#@ can opt out with `SecurityHeadersNone`, provide a custom policy, or wrap a
+#@ subtree explicitly with `use_security_headers`.
 module Edda.Security
 
 import Edda.Request (Request)

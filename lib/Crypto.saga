@@ -1,3 +1,7 @@
+#@ Cookie signing helpers and crypto re-exports used by Edda.
+#@
+#@ Signed cookies are tamper-evident but not encrypted. Store signing secrets
+#@ in configuration and use `CookieSecrets` when rotating keys.
 module Edda.Crypto
 
 import Std.BitString

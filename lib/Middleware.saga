@@ -1,3 +1,8 @@
+#@ Small wrapper-style middleware helpers.
+#@
+#@ Edda does not define a `Middleware` type. These helpers cover the common
+#@ pure request/response transforms and panic recovery; more advanced behavior
+#@ is usually an ordinary wrapper function or an effect handler.
 module Edda.Middleware
 
 import Std.Process (catch_panic)
