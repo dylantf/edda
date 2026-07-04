@@ -24,6 +24,7 @@ import SagaHttp.Http as Http (
   Response,
   Server,
   ShutdownHandle,
+  ShutdownResult,
   discard_events
 )
 
@@ -59,7 +60,7 @@ pub fun use_routes : (Request -> Response needs {RequestParserConfig})
   -> App
   -> App
 use_routes routes (App config options policy _ events) =
-  App config options policy (fun parser_options -> fun req ->
+  App config options policy (fun parser_options req ->
     to_handler_with parser_options routes req) events
 
 #@ Set app-wide request parser options for query, URL-encoded form, and
@@ -122,6 +123,11 @@ start (App config options policy on_request events) = {
 pub fun wait : RunningApp -> Unit
 wait (RunningApp handle) =
   Http.await_shutdown handle with {beam_actor}
+
+#@ Request shutdown and wait for active connections to drain.
+pub fun shutdown : RunningApp -> Int -> ShutdownResult
+shutdown (RunningApp handle) deadline_ms =
+  Http.shutdown_and_wait handle deadline_ms with {beam_actor}
 
 #@ Start an Edda app and block until it shuts down. If no server-event handler
 #@ was configured, discards server events.

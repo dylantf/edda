@@ -1,0 +1,209 @@
+module E2ETest
+
+import Std.File (fs)
+import Std.Process (catch_panic)
+import Std.String
+import Std.Test (
+  Testing,
+  Test,
+  describe,
+  test,
+  assert_eq,
+  assert_true,
+  assert_false
+)
+import Demo.AuthMiddleware as Auth
+import Demo.ErrorMiddleware as Errors
+import Demo.Form
+import Demo.JsonApi
+import Demo.Session
+import Demo.SpecRoutes as Spec
+import Demo.TimingMiddleware as Timing
+import Edda (
+  Request,
+  GET,
+  POST,
+  OPTIONS,
+  CorsConfig,
+  default_cors_config,
+  use_cors,
+  mount,
+  choose,
+  static_dir,
+  RequestParserConfig,
+  create_app,
+  use_routes,
+  use_port,
+  start,
+  shutdown
+)
+import Rata.Fetch as Fetch
+import Rata.Fetch.Httpc as Httpc
+import SagaHttp.Http (Response, text, Drained)
+
+fun test_port : Int
+test_port = 18888
+
+fun base_url : String
+base_url = $"http://127.0.0.1:{test_port}"
+
+fun json_cors : CorsConfig
+json_cors =
+  { default_cors_config |
+    allow_origins: ["*"],
+    allow_methods: [GET, POST, OPTIONS],
+    allow_headers: ["Content-Type", "Authorization"],
+  }
+
+fun home : Request -> Response
+home _ = text 200 "edda e2e test app"
+
+fun router : Request -> Response needs {RequestParserConfig}
+router req = choose [
+  static_dir "/static" "src/static",
+  mount "/timing" Timing.app,
+  mount "/secret" Auth.app,
+  mount "/errors" Errors.app,
+  mount "/form" Form.app,
+  mount "/session" Session.app,
+  mount "/json" (use_cors json_cors JsonApi.app),
+  mount "/spec" Spec.app,
+  fun r -> home r,
+] req with {fs}
+
+fun with_server : (String -> Unit needs {Fetch.Fetch, Test}) -> Unit
+  needs {Test}
+with_server run = {
+  let app =
+    create_app
+    |> use_routes router
+    |> use_port test_port
+
+  case start app {
+    Err e -> panic ("E2E server failed to start: " <> e)
+    Ok running -> {
+      let result = catch_panic (fun () -> run base_url with Httpc.httpc)
+      assert_eq (shutdown running 1000) Drained
+      case result {
+        Ok _ -> ()
+        Err msg -> panic msg
+      }
+    }
+  }
+}
+
+fun text_body : Fetch.Response -> String
+text_body response = case Fetch.body_text response {
+  Ok text -> text
+  Err _ -> "<<non-text body>>"
+}
+
+fun fetch_or_fail : Fetch.FetchSpec -> Fetch.Response needs {Fetch.Fetch}
+fetch_or_fail spec = case Fetch.send spec {
+  Ok response -> response
+  Err error -> panic ("fetch failed: " <> debug error)
+}
+
+fun get : String -> Fetch.Response needs {Fetch.Fetch}
+get url =
+  Fetch.get_spec url
+  |> Fetch.with_timeout 5000
+  |> Fetch.with_redirects False
+  |> fetch_or_fail
+
+fun post_form : String -> String -> Fetch.Response needs {Fetch.Fetch}
+post_form url body =
+  Fetch.post_spec url (Fetch.text body)
+  |> Fetch.with_content_type "application/x-www-form-urlencoded"
+  |> Fetch.with_timeout 5000
+  |> Fetch.with_redirects False
+  |> fetch_or_fail
+
+fun options_preflight : String -> Fetch.Response needs {Fetch.Fetch}
+options_preflight url =
+  Fetch.options_spec url
+  |> Fetch.with_header "Origin" "https://example.test"
+  |> Fetch.with_header "Access-Control-Request-Method" "POST"
+  |> Fetch.with_header "Access-Control-Request-Headers" "Content-Type, Authorization"
+  |> Fetch.with_timeout 5000
+  |> Fetch.with_redirects False
+  |> fetch_or_fail
+
+fun cookie_pair : String -> String
+cookie_pair set_cookie = case String.split ";" set_cookie {
+  pair :: _ -> pair
+  [] -> set_cookie
+}
+
+pub fun tests : Unit -> Unit needs {Testing}
+tests () = {
+  describe "Edda end-to-end" (fun () -> {
+    test "serves the form page over HTTP" (fun () -> with_server (fun url -> {
+      let response = get (url <> "/form")
+      assert_eq response.status 200
+      assert_eq (Fetch.content_type response) (Just "text/html; charset=utf-8")
+      assert_true (String.contains "Edda form demo" (text_body response))
+    }))
+
+    test "decodes urlencoded form submissions over HTTP" (fun () -> with_server (fun url -> {
+      let target = url <> "/form"
+      let encoded =
+        "name=Alice+Smith&email=alice%40example.com&notes=hello&tags=demo&tags=forms"
+      let response = post_form target encoded
+      let body = text_body response
+      assert_eq response.status 200
+      assert_true (String.contains "Submitted form values" body)
+      assert_true (String.contains "name = Alice Smith" body)
+      assert_true (String.contains "tags = demo" body)
+      assert_true (String.contains "tags = forms" body)
+    }))
+
+    test "round-trips a signed session cookie" (fun () -> with_server (fun url -> {
+      let login =
+        post_form (url <> "/session/login") "username=dylan"
+      assert_eq login.status 303
+      assert_eq (Fetch.header "location" login) (Just "/session")
+
+      case Fetch.header "set-cookie" login {
+        Nothing -> assert_true False
+        Just set_cookie -> {
+          let cookie = cookie_pair set_cookie
+          let secret =
+            Fetch.get_spec (url <> "/session/secret")
+            |> Fetch.with_header "Cookie" cookie
+            |> Fetch.with_timeout 5000
+            |> Fetch.with_redirects False
+            |> fetch_or_fail
+          assert_eq secret.status 200
+          assert_true (String.contains "Secret session page" (text_body secret))
+          assert_true (String.contains "dylan" (text_body secret))
+        }
+      }
+    }))
+
+    test "redirects the session secret route without a cookie" (fun () -> with_server (fun url -> {
+      let response = get (url <> "/session/secret")
+      assert_eq response.status 303
+      assert_eq (Fetch.header "location" response) (Just "/session")
+    }))
+
+    test "serves static files over HTTP" (fun () -> with_server (fun url -> {
+      let response = get (url <> "/static/cats/cat1.jpg")
+      assert_eq response.status 200
+      assert_eq (Fetch.content_type response) (Just "image/jpeg")
+      case Fetch.header "etag" response {
+        Just _ -> assert_true True
+        Nothing -> assert_true False
+      }
+      assert_false (response.body == <<>>)
+    }))
+
+    test "handles CORS preflight over HTTP" (fun () -> with_server (fun url -> {
+      let response = options_preflight (url <> "/json/users")
+      assert_eq response.status 204
+      assert_eq (Fetch.header "access-control-allow-origin" response) (Just "*")
+      assert_eq (Fetch.header "access-control-allow-methods" response) (Just "GET, POST, OPTIONS")
+      assert_eq (Fetch.header "access-control-allow-headers" response) (Just "Content-Type, Authorization")
+    }))
+  })
+}

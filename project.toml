@@ -9,5 +9,6 @@ module = "Edda"
 expose = ["Edda", "Edda.Crypto", "Edda.Json", "Edda.Middleware", "Edda.Security", "Edda.Spec"]
 
 [deps]
+rata = { path = "../rata" }
 saga_http = { path = "../saga_http" }
 saga_json = { path = "../saga_json" }
