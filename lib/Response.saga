@@ -22,7 +22,7 @@ import Edda.Request (
   HEAD,
   header
 )
-import SagaHttp.Http as Http (Response, ResponseBody, text)
+import SagaHttp.Http as Http (Response, ResponseBody, pub Chunked, text)
 
 # ---------------------------------------------------------------------------
 # Response helpers
@@ -59,6 +59,18 @@ redirect status location = Response {
 #@ Build a binary response without setting a default Content-Type.
 pub fun bytes : Int -> BitString -> Response
 bytes code body = Http.bytes code [] body
+
+#@ Build a chunked streaming response.
+#@
+#@ The producer runs after the response head is sent. Each `write_chunk!`
+#@ emits one `Transfer-Encoding: chunked` chunk; the terminator is sent
+#@ automatically when the producer returns.
+pub fun stream : Int
+  -> List (String, String)
+  -> (Unit -> Unit needs {Chunked})
+  -> Response
+stream status headers producer =
+  Http.stream status headers producer
 
 #@ Replace the response status while preserving headers and body.
 pub fun status : Int -> Response -> Response

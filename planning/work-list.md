@@ -30,8 +30,12 @@ next, deferred, or intentionally punted.
   app-level `use_security_headers_policy` opt-out/customization.
 - [x] Panic recovery wrapper: `use_panic_recovery` and
   `default_panic_response`, used by the error demo.
+- [x] Edda response streaming helper and demo route backed by
+  `SagaHttp.Http.stream`, with raw HTTP E2E coverage for chunked framing.
 - [x] In-process `Std.Test` harness covering router, requests, responses,
   JSON, CORS, static files, signed cookies, middleware, and specs.
+- [x] HTTP E2E test harness using Rata against a real Edda server, covering
+  forms, signed sessions, static files, and CORS preflights.
 - [x] Docs pass covering guide pages and core reference pages for the current
   router, app, request/response, forms, cookies, static, JSON, and middleware
   APIs.
@@ -51,15 +55,15 @@ next, deferred, or intentionally punted.
   removed `Generic`, user-defined derives, fundeps, and `Symbol`.
 - [ ] JSON/spec typed response promise. Revisit whether specs should carry JSON
   encoders or another witness so response/spec mismatch stays type-safe.
-- [ ] E2E testing harness. Current tests are in-process; browser/server tests
-  may be useful later for demos, uploads, sessions, and static files.
 
 ## Hard Stuff
 
+- [ ] Streaming and WebSockets implementation journey. Follow
+  `planning/streaming-websockets.md`: response streaming first, request
+  streaming next, WebSockets last.
 - [ ] Streaming request bodies. Needed for large uploads, backpressure, and
   avoiding fully buffered multipart parsing.
 - [ ] Streaming multipart/temp-file story with cleanup semantics.
-- [ ] Response streaming polish beyond the raw `saga_http` response shape.
 - [ ] Compression middleware, likely tied to streaming and content negotiation.
 - [ ] WebSocket or upgrade support, if Edda grows beyond HTTP request/response.
 - [ ] Production-grade file serving details: directory listings policy, stronger

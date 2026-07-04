@@ -38,6 +38,9 @@ for generated reference docs. Use `saga fmt` for mechanical formatting. Prefer
 composing ordinary functions and effects over adding framework-specific
 abstractions. Keep library code in `lib/` and examples in `src/Demo/`.
 
+- Do not make useless import aliases like `import SomeModule.Foo as Foo`. The
+  `as Foo` is redundant.
+
 ## Testing Guidelines
 
 Run `saga test` after library changes and `saga build` before handing work back.

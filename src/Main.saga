@@ -8,6 +8,7 @@ import Demo.Form
 import Demo.JsonApi
 import Demo.Session
 import Demo.SpecRoutes as Spec
+import Demo.Streaming
 import Demo.TimingMiddleware as Timing
 import Edda (
   Request,
@@ -38,6 +39,7 @@ home _ =
       /errors/{items/42,items/13,items/x,conflict,oops,divide}
       /form, /form/multipart
       /session, /session/secret
+      /stream
       /static/cats/cat1.jpg
       /json/users, /json/users/:id, POST /json/users, POST /json/users/effect
     """
@@ -58,6 +60,7 @@ router req = choose [
   mount "/errors" Errors.app,
   mount "/form" Form.app,
   mount "/session" Session.app,
+  mount "/stream" Streaming.app,
   mount "/json" (use_cors json_cors JsonApi.app),
   mount "/spec" Spec.app,
   fun r -> home r,

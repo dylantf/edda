@@ -1,0 +1,19 @@
+#@ Response streaming demo.
+module Demo.Streaming
+
+import Std.BitString
+import Edda (Request, GET, route, choose, stream, Chunked)
+import SagaHttp.Http (Response)
+
+fun chunks : Request -> Response
+chunks _ =
+  stream 200 [("Content-Type", "text/plain")] (fun () -> {
+    write_chunk! (BitString.from_string "alpha\n")
+    write_chunk! (BitString.from_string "beta\n")
+    write_chunk! (BitString.from_string "done\n")
+  })
+
+pub fun app : Request -> Response
+app req = choose [
+  route GET "/" chunks,
+] req

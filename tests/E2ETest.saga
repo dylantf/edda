@@ -1,5 +1,6 @@
 module E2ETest
 
+import Std.BitString
 import Std.File (fs)
 import Std.Process (catch_panic)
 import Std.String
@@ -18,6 +19,7 @@ import Demo.Form
 import Demo.JsonApi
 import Demo.Session
 import Demo.SpecRoutes as Spec
+import Demo.Streaming
 import Demo.TimingMiddleware as Timing
 import Edda (
   Request,
@@ -40,6 +42,7 @@ import Edda (
 import Rata.Fetch as Fetch
 import Rata.Fetch.Httpc as Httpc
 import SagaHttp.Http (Response, text, Drained)
+import SagaHttp.Tcp as Tcp
 
 fun test_port : Int
 test_port = 18888
@@ -66,6 +69,7 @@ router req = choose [
   mount "/errors" Errors.app,
   mount "/form" Form.app,
   mount "/session" Session.app,
+  mount "/stream" Streaming.app,
   mount "/json" (use_cors json_cors JsonApi.app),
   mount "/spec" Spec.app,
   fun r -> home r,
@@ -97,6 +101,29 @@ text_body response = case Fetch.body_text response {
   Ok text -> text
   Err _ -> "<<non-text body>>"
 }
+
+fun recv_all : Tcp.Socket -> BitString -> Result BitString String
+recv_all sock acc = case Tcp.recv sock 0 5000 {
+  Ok more -> recv_all sock (acc <> more)
+  Err _ -> if BitString.size acc == 0 then Err "no data" else Ok acc
+}
+
+fun raw_request : String -> Result String String
+raw_request path = case Tcp.connect "127.0.0.1" test_port 5000 {
+  Err e -> Err e
+  Ok sock -> {
+    let raw = $"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    let _ = Tcp.send sock (BitString.from_string raw)
+    case recv_all sock <<>> {
+      Ok bytes -> BitString.to_string bytes
+      Err e -> Err e
+    }
+  }
+}
+
+fun assert_contains : String -> String -> Unit needs {Test}
+assert_contains needle haystack =
+  assert_true (String.contains needle haystack)
 
 fun fetch_or_fail : Fetch.FetchSpec -> Fetch.Response needs {Fetch.Fetch}
 fetch_or_fail spec = case Fetch.send spec {
@@ -196,6 +223,21 @@ tests () = {
         Nothing -> assert_true False
       }
       assert_false (response.body == <<>>)
+    }))
+
+    test "streams chunked responses over HTTP" (fun () -> with_server (fun _ -> {
+      case raw_request "/stream" {
+        Err e -> panic ("raw request failed: " <> e)
+        Ok response -> {
+          assert_contains "HTTP/1.1 200 OK" response
+          assert_contains "Transfer-Encoding: chunked" response
+          assert_false (String.contains "Content-Length:" response)
+          assert_contains "6\r\nalpha\n\r\n" response
+          assert_contains "5\r\nbeta\n\r\n" response
+          assert_contains "5\r\ndone\n\r\n" response
+          assert_contains "0\r\n\r\n" response
+        }
+      }
     }))
 
     test "handles CORS preflight over HTTP" (fun () -> with_server (fun url -> {
