@@ -140,7 +140,7 @@ assert_extended_upload_file file = assert_eq file.filename "cafe notes+v1.txt"
 
 fun multipart_part_entry : MultipartFilePart -> String
 multipart_part_entry part =
-  $"file:{part.name}:{part.filename}:{debug part.content_type}"
+  $"file:{part.name}:{part.filename}:{debug part.safe_filename}:{debug part.content_type}"
 
 fun assert_temp_upload_file : MultipartTempFile -> Unit needs {Test}
 assert_temp_upload_file file = {
@@ -439,7 +439,7 @@ tests () = {
           stream_multipart (multipart_req "") [] on_text on_file with multipart_body_reader)
       assert_eq result (Ok [
         "text:caption=hello",
-        "file:upload:semi; quote\" slash\\.txt:Just(\"text/plain\")",
+        "file:upload:semi; quote\" slash\\.txt:Nothing:Just(\"text/plain\")",
       ])
     })
 

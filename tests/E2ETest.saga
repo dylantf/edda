@@ -2,6 +2,7 @@ module E2ETest
 
 import Std.BitString
 import Std.File (fs)
+import Std.List
 import Std.Process (catch_panic)
 import Std.String
 import Std.Test (
@@ -47,6 +48,8 @@ import Edda (
   multipart_temp_file,
   MultipartTempOptions,
   MultipartTempFile,
+  CompressionOptions,
+  use_compression_with,
   create_app,
   use_routes,
   use_port,
@@ -79,6 +82,12 @@ json_cors =
 fun home : Request -> Response
 home _ = text 200 "edda e2e test app"
 
+fun compressed_home : Request -> Response
+compressed_home _ = text 200 "{\"ok\":true,\"message\":\"compressed\"}"
+
+fun compressed_router : Request -> Response
+compressed_router req = choose [route GET "/" compressed_home] req
+
 fun router : Request -> Response needs {RequestParserConfig}
 router req = choose [
   static_dir "/static" "src/static",
@@ -89,6 +98,9 @@ router req = choose [
   mount "/form" Form.app,
   mount "/session" Session.app,
   mount "/stream" Streaming.app,
+  mount "/compressed" (use_compression_with (CompressionOptions {
+    min_size: 0,
+  }) compressed_router),
   mount "/json" (use_cors json_cors JsonApi.app),
   mount "/spec" Spec.app,
   fun r -> home r,
@@ -143,6 +155,52 @@ raw_request_to port raw = case Tcp.connect "127.0.0.1" port 5000 {
   }
 }
 
+fun raw_request_bytes_to : Int -> String -> Result BitString String
+raw_request_bytes_to port raw = case Tcp.connect "127.0.0.1" port 5000 {
+  Err e -> Err e
+  Ok sock -> {
+    let _ = Tcp.send sock (BitString.from_string raw)
+    recv_all sock <<>>
+  }
+}
+
+fun list_starts_with : List Int -> List Int -> Bool
+list_starts_with prefix values = case prefix {
+  [] -> True
+  p :: ps -> case values {
+    [] -> False
+    v :: vs -> p == v && list_starts_with ps vs
+  }
+}
+
+fun split_bytes : List Int -> List Int -> Maybe (List Int, List Int)
+split_bytes needle haystack = split_bytes_loop needle haystack []
+
+fun split_bytes_loop :
+  List Int -> List Int -> List Int -> Maybe (List Int, List Int)
+split_bytes_loop needle remaining acc =
+  if list_starts_with needle remaining then {
+    Just (List.reverse acc, List.drop (List.length needle) remaining)
+  }
+  else case remaining {
+    [] -> Nothing
+    b :: rest -> split_bytes_loop needle rest (b :: acc)
+  }
+
+fun split_http_response : BitString -> Maybe (String, BitString)
+split_http_response response = case split_bytes [
+  13,
+  10,
+  13,
+  10,
+] (BitString.to_list response) {
+  Nothing -> Nothing
+  Just (head, body) -> case BitString.to_string (BitString.from_list head) {
+    Ok text -> Just (text, BitString.from_list body)
+    Err _ -> Nothing
+  }
+}
+
 fun streaming_upload : Request -> Response needs {BodyReader}
 streaming_upload _ = case streaming_body_text () {
   Ok body_text -> text 200 $"stream upload: {body_text}"
@@ -159,7 +217,7 @@ handler streaming_multipart_sink for MultipartSink {
 
 fun multipart_part_entry : MultipartFilePart -> String
 multipart_part_entry part =
-  $"file:{part.name}:{part.filename}:{debug part.content_type}"
+  $"file:{part.name}:{part.filename}:{debug part.safe_filename}:{debug part.content_type}"
 
 fun streaming_multipart_upload : Request -> Response
   needs {RequestParserConfig, BodyReader}
@@ -376,6 +434,23 @@ tests () = {
       }
     }))
 
+    test "compresses eligible HTTP responses with gzip" (fun () -> with_server (fun _ -> {
+      let raw =
+        "GET /compressed HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+      case raw_request_bytes_to test_port raw {
+        Err e -> panic ("raw compressed request failed: " <> e)
+        Ok response -> case split_http_response response {
+          Nothing -> panic "could not split compressed HTTP response"
+          Just (head, body) -> {
+            assert_contains "HTTP/1.1 200 OK" head
+            assert_contains "Content-Encoding: gzip" head
+            assert_contains "Vary: Accept-Encoding" head
+            assert_eq (List.take 2 (BitString.to_list body)) [31, 139]
+          }
+        }
+      }
+    }))
+
     test "streams request bodies through Edda app" (fun () -> with_streaming_server (fun _ -> {
       let raw =
         "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world"
@@ -408,7 +483,7 @@ tests () = {
         Ok response -> {
           assert_contains "HTTP/1.1 200 OK" response
           assert_contains "text:caption=hello streaming multipart" response
-          assert_contains "file:upload:stream.txt:Just(\"text/plain\")" response
+          assert_contains "file:upload:stream.txt:Just(\"stream.txt\"):Just(\"text/plain\")" response
         }
       }
     }))

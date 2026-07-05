@@ -334,9 +334,14 @@ pub record MultipartFile {
 }
 
 #@ Metadata for a file part in a streaming multipart body.
+#@
+#@ `filename` is client-provided. Use `safe_filename` before writing to any
+#@ user-visible path; it is `Nothing` when the submitted name contains path
+#@ separators, control bytes, or other unsafe bytes.
 pub record MultipartFilePart {
   name: String,
   filename: String,
+  safe_filename: Maybe String,
   content_type: Maybe String,
   headers: List (String, String),
 }
@@ -583,6 +588,10 @@ pub type MultipartError =
   | MultipartTempFileCleanupError String String
   deriving (Debug, Eq)
 
+type MultipartPartial acc =
+  | MultipartComplete acc
+  | MultipartFailed MultipartError acc
+
 #@ Local sink effect used by streaming multipart file parts.
 #@
 #@ This is intentionally narrow while Edda proves out the API shape. It can
@@ -760,7 +769,10 @@ stream_multipart_with options req initial on_text on_file = case header "content
         Nothing -> Err MultipartMissingBoundary
         Just boundary ->
           if valid_multipart_boundary boundary then {
-            stream_multipart_body options boundary initial on_text on_file
+            case stream_multipart_body options boundary initial on_text on_file {
+              MultipartComplete acc -> Ok acc
+              MultipartFailed e _ -> Err e
+            }
           }
           else Err (MultipartInvalidBoundary boundary)
       }
@@ -770,8 +782,9 @@ stream_multipart_with options req initial on_text on_file = case header "content
 
 #@ Stream multipart files to temporary paths and return text/file entries.
 #@
-#@ Files are caller-owned after this returns. Use `delete_multipart_temp_files`
-#@ when the application is done with them.
+#@ Files are caller-owned after this returns successfully. Use
+#@ `delete_multipart_temp_files` when the application is done with them. Files
+#@ created during a failed parse are deleted before the error is returned.
 pub fun stream_multipart_to_temp_files :
   Request -> Result MultipartTempFormValues MultipartError
   needs {RequestParserConfig, BodyReader}
@@ -785,9 +798,33 @@ pub fun stream_multipart_to_temp_files_with :
   -> Result MultipartTempFormValues MultipartError
   needs {RequestParserConfig, BodyReader}
 stream_multipart_to_temp_files_with temp_options req = {
-  case stream_multipart req empty_multipart_temp_state multipart_temp_text_part (multipart_temp_file_part temp_options) {
-    Err e -> Err e
-    Ok state -> hydrate_multipart_temp_sizes state.entries []
+  let options = request_parser_options! ()
+  case header "content-type" req {
+    Nothing -> Err MultipartMissingContentType
+    Just actual ->
+      if media_type_matches "multipart/form-data" actual then {
+        case multipart_boundary actual {
+          Nothing -> Err MultipartMissingBoundary
+          Just boundary ->
+            if valid_multipart_boundary boundary then {
+              case stream_multipart_body options.multipart boundary empty_multipart_temp_state multipart_temp_text_part (multipart_temp_file_part temp_options) {
+                MultipartComplete state -> case hydrate_multipart_temp_sizes state.entries [] {
+                  Ok values -> Ok values
+                  Err e -> {
+                    let _ = delete_multipart_temp_entries state.entries
+                    Err e
+                  }
+                }
+                MultipartFailed e state -> {
+                  let _ = delete_multipart_temp_entries state.entries
+                  Err e
+                }
+              }
+            }
+            else Err (MultipartInvalidBoundary boundary)
+        }
+      }
+      else Err (MultipartUnexpectedContentType actual)
   }
 }
 
@@ -1167,7 +1204,7 @@ fun multipart_temp_file_part :
   -> MultipartTempState
   -> Result (MultipartTempState, Handler MultipartSink) MultipartError
 multipart_temp_file_part temp_options part state = {
-  let safe = sanitize_filename part.filename
+  let safe = part.safe_filename
   let basename = case safe {
     Just value -> value
     Nothing -> "upload"
@@ -1248,12 +1285,12 @@ fun stream_multipart_body :
   -> acc
   -> (String -> String -> acc -> Result acc MultipartError needs {..e})
   -> (MultipartFilePart -> acc -> Result (acc, Handler MultipartSink) MultipartError needs {..e})
-  -> Result acc MultipartError
+  -> MultipartPartial acc
   needs {BodyReader, ..e}
 stream_multipart_body options boundary initial on_text on_file = {
   let start = BitString.to_list (BitString.from_string ("--" <> boundary))
   case expect_multipart_prefix options start empty_multipart_stream_state {
-    Err e -> Err e
+    Err e -> MultipartFailed e initial
     Ok state ->
       stream_multipart_parts options boundary state initial 0 on_text on_file
   }
@@ -1267,30 +1304,35 @@ fun stream_multipart_parts :
   -> Int
   -> (String -> String -> acc -> Result acc MultipartError needs {..e})
   -> (MultipartFilePart -> acc -> Result (acc, Handler MultipartSink) MultipartError needs {..e})
-  -> Result acc MultipartError
+  -> MultipartPartial acc
   needs {BodyReader, ..e}
 stream_multipart_parts options boundary state acc count on_text on_file =
-  if list_starts_with [45, 45] state.buffer then Ok acc
+  if list_starts_with [45, 45] state.buffer then MultipartComplete acc
   else if list_starts_with [13, 10] state.buffer then {
     case check_limit options.max_part_count (count + 1) {
-      Err (limit, actual) -> Err (MultipartPartCountTooLarge limit actual)
+      Err (limit, actual) ->
+        MultipartFailed (MultipartPartCountTooLarge limit actual) acc
       Ok _ -> {
         let state = { state | buffer: List.drop 2 state.buffer }
         case stream_multipart_part options boundary state acc on_text on_file {
-          Err e -> Err e
-          Ok (next_state, next_acc) ->
+          MultipartPartFailed e next_acc -> MultipartFailed e next_acc
+          MultipartPartOk next_state next_acc ->
             stream_multipart_parts options boundary next_state next_acc (count
               + 1) on_text on_file
         }
       }
     }
   }
-  else if state.done then Err (MultipartMalformed "expected part boundary")
+  else if state.done then MultipartFailed (MultipartMalformed "expected part boundary") acc
   else case read_multipart_more options state {
-    Err e -> Err e
+    Err e -> MultipartFailed e acc
     Ok more ->
       stream_multipart_parts options boundary more acc count on_text on_file
   }
+
+type MultipartPartResult acc =
+  | MultipartPartOk MultipartStreamState acc
+  | MultipartPartFailed MultipartError acc
 
 fun stream_multipart_part :
      MultipartOptions
@@ -1299,34 +1341,34 @@ fun stream_multipart_part :
   -> acc
   -> (String -> String -> acc -> Result acc MultipartError needs {..e})
   -> (MultipartFilePart -> acc -> Result (acc, Handler MultipartSink) MultipartError needs {..e})
-  -> Result (MultipartStreamState, acc) MultipartError
+  -> MultipartPartResult acc
   needs {BodyReader, ..e}
 stream_multipart_part options boundary state acc on_text on_file = {
   let header_separator = [13, 10, 13, 10]
   case read_until_multipart_sequence options header_separator state {
-    Err e -> Err e
+    Err e -> MultipartPartFailed e acc
     Ok (header_bytes, after_headers) -> case BitString.to_string (BitString.from_list header_bytes) {
-      Err _ -> Err MultipartPartHeadersNotUtf8
+      Err _ -> MultipartPartFailed MultipartPartHeadersNotUtf8 acc
       Ok header_text -> {
         let headers = parse_part_headers header_text
         case multipart_part_name headers {
-          Err e -> Err e
+          Err e -> MultipartPartFailed e acc
           Ok name -> {
             let delimiter =
               BitString.to_list (BitString.from_string ("\r\n--" <> boundary))
             case multipart_part_file name headers {
               Just file -> case on_file file acc {
-                Err e -> Err e
+                Err e -> MultipartPartFailed e acc
                 Ok (next_acc, sink) -> case stream_multipart_file_body options name delimiter after_headers 0 with sink {
-                  Err e -> Err e
-                  Ok next_state -> Ok (next_state, next_acc)
+                  Err e -> MultipartPartFailed e next_acc
+                  Ok next_state -> MultipartPartOk next_state next_acc
                 }
               }
               Nothing -> case stream_multipart_text_body options name delimiter after_headers [] 0 {
-                Err e -> Err e
+                Err e -> MultipartPartFailed e acc
                 Ok (text, next_state) -> case on_text name text acc {
-                  Err e -> Err e
-                  Ok next_acc -> Ok (next_state, next_acc)
+                  Err e -> MultipartPartFailed e acc
+                  Ok next_acc -> MultipartPartOk next_state next_acc
                 }
               }
             }
@@ -1354,6 +1396,7 @@ multipart_part_file name headers = case header_value "content-disposition" heade
       Just (MultipartFilePart {
         name: name,
         filename: filename,
+        safe_filename: sanitize_filename filename,
         content_type: header_value "content-type" headers,
         headers: headers,
       })

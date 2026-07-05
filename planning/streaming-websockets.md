@@ -102,20 +102,21 @@ Status: basic implementation done and covered end-to-end.
 
 ### 5.2 Public Edda API Shape
 
-Status: usable but still provisional.
+Status: usable, still intentionally local to Edda.
 
 - Current route-level API is `stream_multipart req initial on_text on_file`.
-- Pass each part's field name, headers, optional filename, and content type.
+- Pass each file part's field name, raw client filename, sanitized filename
+  when safe, headers, and content type.
 - Avoid returning a `MultipartFormValues`-style object for streaming files,
   because that implies buffering.
 - Callbacks are effect-polymorphic, so route code can allocate resources or
   update local state while parts are discovered.
-- Current `on_file` returns a `Handler MultipartSink`; revisit whether this
-  needs a more general effectful sink value later.
+- Current `on_file` returns a `Handler MultipartSink`. Keep this bespoke
+  until a more general stdlib sink shape is clearly needed.
 
 ### 5.3 Temp-File Convenience Layer
 
-Status: first pass done.
+Status: cleanup pass done.
 
 - Added `stream_multipart_to_temp_files` and
   `stream_multipart_to_temp_files_with`.
@@ -126,11 +127,13 @@ Status: first pass done.
   and final byte size.
 - Added `delete_multipart_temp_files`; temp files are caller-owned after a
   successful parse.
+- The temp-file helper now deletes files created during parser/write failures
+  before returning the error.
 - Covered by an in-process parser test and a raw HTTP E2E upload through
   `start_streaming`.
-- Still open: scoped cleanup for typed failure, panic, and disconnect. That
-  likely needs either a more explicit resource-scope helper or a parser result
-  shape that can expose created files on failure.
+- Still open: scoped cleanup helpers for user callback panics or early exits,
+  if that API proves useful. Disconnect cleanup belongs lower in the streaming
+  runtime once request cancellation semantics exist.
 
 ### 5.4 Buffered Compatibility Wrapper
 
@@ -168,7 +171,7 @@ This is response streaming plus file I/O ergonomics.
 
 ## 7. Compression Middleware
 
-Status: first pass done.
+Status: first pass plus HTTP coverage done.
 
 - Added `use_compression` and `use_compression_with`.
 - Supports gzip through an Edda-local Erlang zlib bridge.
@@ -182,9 +185,10 @@ Status: first pass done.
   types, and buffered responses below the size threshold.
 - Covered by middleware tests for buffered gzip, negotiation skip, binary
   content skip, and executing a compressed streamed producer.
+- Covered by a raw HTTP E2E test that verifies gzip response headers and body
+  bytes over the socket.
 
-Still open: brotli/zstd support, richer content-type policy, and full HTTP E2E
-coverage for compressed binary response bodies.
+Still open: brotli/zstd support and richer content-type policy.
 
 ## 8. WebSockets
 
