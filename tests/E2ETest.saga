@@ -31,12 +31,15 @@ import Edda (
   use_cors,
   mount,
   choose,
+  route,
   static_dir,
   RequestParserConfig,
+  BodyReader,
   create_app,
   use_routes,
   use_port,
   start,
+  start_streaming,
   shutdown
 )
 import Rata.Fetch as Fetch
@@ -46,6 +49,9 @@ import SagaHttp.Tcp as Tcp
 
 fun test_port : Int
 test_port = 18888
+
+fun streaming_test_port : Int
+streaming_test_port = 18889
 
 fun base_url : String
 base_url = $"http://127.0.0.1:{test_port}"
@@ -109,14 +115,51 @@ recv_all sock acc = case Tcp.recv sock 0 5000 {
 }
 
 fun raw_request : String -> Result String String
-raw_request path = case Tcp.connect "127.0.0.1" test_port 5000 {
+raw_request path =
+  raw_request_to test_port $"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+
+fun raw_request_to : Int -> String -> Result String String
+raw_request_to port raw = case Tcp.connect "127.0.0.1" port 5000 {
   Err e -> Err e
   Ok sock -> {
-    let raw = $"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     let _ = Tcp.send sock (BitString.from_string raw)
     case recv_all sock <<>> {
       Ok bytes -> BitString.to_string bytes
       Err e -> Err e
+    }
+  }
+}
+
+fun streaming_upload : Request -> Response needs {BodyReader}
+streaming_upload _ = case read_body_all! () {
+  Ok body -> case BitString.to_string body {
+    Ok body_text -> text 200 $"stream upload: {body_text}"
+    Err _ -> text 500 "binary body"
+  }
+  Err _ -> text 400 "body error"
+}
+
+fun streaming_router : Request -> Response needs {RequestParserConfig, BodyReader}
+streaming_router req = choose [
+  route POST "/upload" streaming_upload,
+] req
+
+fun with_streaming_server : (String -> Unit needs {Test}) -> Unit
+  needs {Test}
+with_streaming_server run = {
+  let app =
+    create_app
+    |> use_port streaming_test_port
+
+  case start_streaming app streaming_router {
+    Err e -> panic ("E2E streaming server failed to start: " <> e)
+    Ok running -> {
+      let result = catch_panic (fun () -> run $"http://127.0.0.1:{streaming_test_port}")
+      assert_eq (shutdown running 1000) Drained
+      case result {
+        Ok _ -> ()
+        Err msg -> panic msg
+      }
     }
   }
 }
@@ -236,6 +279,17 @@ tests () = {
           assert_contains "5\r\nbeta\n\r\n" response
           assert_contains "5\r\ndone\n\r\n" response
           assert_contains "0\r\n\r\n" response
+        }
+      }
+    }))
+
+    test "streams request bodies through Edda app" (fun () -> with_streaming_server (fun _ -> {
+      let raw = "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world"
+      case raw_request_to streaming_test_port raw {
+        Err e -> panic ("raw request failed: " <> e)
+        Ok response -> {
+          assert_contains "HTTP/1.1 200 OK" response
+          assert_contains "stream upload: hello world" response
         }
       }
     }))

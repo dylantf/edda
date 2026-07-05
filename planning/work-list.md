@@ -32,6 +32,9 @@ next, deferred, or intentionally punted.
   `default_panic_response`, used by the error demo.
 - [x] Edda response streaming helper and demo route backed by
   `SagaHttp.Http.stream`, with raw HTTP E2E coverage for chunked framing.
+- [x] Headers-first request parsing and `BodyReader` in `saga_http`, with
+  Edda `start_streaming`/`serve_streaming` adapters and E2E coverage for
+  streamed request bodies.
 - [x] In-process `Std.Test` harness covering router, requests, responses,
   JSON, CORS, static files, signed cookies, middleware, and specs.
 - [x] HTTP E2E test harness using Rata against a real Edda server, covering
@@ -59,10 +62,9 @@ next, deferred, or intentionally punted.
 ## Hard Stuff
 
 - [ ] Streaming and WebSockets implementation journey. Follow
-  `planning/streaming-websockets.md`: response streaming first, request
-  streaming next, WebSockets last.
-- [ ] Streaming request bodies. Needed for large uploads, backpressure, and
-  avoiding fully buffered multipart parsing.
+  `planning/streaming-websockets.md`: response streaming and basic request
+  streaming are done; multipart/file streaming, compression, and WebSockets
+  remain.
 - [ ] Streaming multipart/temp-file story with cleanup semantics.
 - [ ] Compression middleware, likely tied to streaming and content negotiation.
 - [ ] WebSocket or upgrade support, if Edda grows beyond HTTP request/response.

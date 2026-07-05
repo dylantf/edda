@@ -10,7 +10,7 @@ import Std.BitString
 import Std.Int
 import Std.List
 import Std.String
-import SagaHttp.Http as Http (Response)
+import SagaHttp.Http (Response, pub BodyReader)
 
 # ---------------------------------------------------------------------------
 # HTTP method
@@ -187,7 +187,8 @@ cookie name req = case List.find (fun (k, _) -> k == name) (cookies req) {
 pub fun accept_ranges : Request -> List AcceptRange
 accept_ranges req = case header_values "accept" req {
   [] -> [AcceptRange { media_type: "*/*", quality: 1000 }]
-  values -> List.filter_map parse_accept_range (List.flat_map split_header_list values)
+  values ->
+    List.filter_map parse_accept_range (List.flat_map split_header_list values)
 }
 
 #@ Return whether `content_type` is acceptable for the request.
@@ -210,7 +211,8 @@ preferred_content_type offered req =
 pub fun accept_encoding_ranges : Request -> List EncodingRange
 accept_encoding_ranges req = case header_values "accept-encoding" req {
   [] -> [EncodingRange { encoding: "*", quality: 1000 }]
-  values -> List.filter_map parse_encoding_range (List.flat_map split_header_list values)
+  values ->
+    List.filter_map parse_encoding_range (List.flat_map split_header_list values)
 }
 
 #@ Return whether `encoding` is acceptable for the request.
@@ -234,7 +236,8 @@ preferred_content_encoding offered req =
 pub fun accept_language_ranges : Request -> List LanguageRange
 accept_language_ranges req = case header_values "accept-language" req {
   [] -> [LanguageRange { tag: "*", quality: 1000 }]
-  values -> List.filter_map parse_language_range (List.flat_map split_header_list values)
+  values ->
+    List.filter_map parse_language_range (List.flat_map split_header_list values)
 }
 
 #@ Return whether `language` is acceptable for the request.
@@ -442,7 +445,8 @@ multipart_file name values = case multipart_get name values {
 pub fun sanitize_filename : String -> Maybe String
 sanitize_filename filename =
   if filename == "" || filename == "." || filename == ".." then Nothing
-  else if String.contains "/" filename || String.contains "\\" filename then Nothing
+  else if String.contains "/" filename
+    || String.contains "\\" filename then Nothing
   else if List.any filename_byte_unsafe (BitString.to_list (BitString.from_string filename)) then Nothing
   else Just filename
 
@@ -528,7 +532,9 @@ form_values req = {
 
 #@ Decode an `application/x-www-form-urlencoded` request body with explicit
 #@ URL-encoded parser limits.
-pub fun form_values_with : UrlEncodedOptions -> Request -> Result FormValues FormError
+pub fun form_values_with : UrlEncodedOptions
+  -> Request
+  -> Result FormValues FormError
 form_values_with options req = case require_content_type "application/x-www-form-urlencoded" req {
   Ok _ -> case body_text req {
     Ok body -> case parse_urlencoded_with options body {
@@ -670,6 +676,33 @@ from_http hr = {
     params: [],
     headers: hr.headers,
     body: hr.body,
+  }
+}
+
+#@ Lift a SagaHttp.Http.StreamingRequest into an Edda.Request.
+#@
+#@ Streaming requests expose headers and routing facts before the body is
+#@ buffered, so `body` is always `Nothing`. Use the `BodyReader` effect to
+#@ consume the body inside a streaming handler.
+pub fun from_streaming_http : Http.StreamingRequest -> Request
+from_streaming_http hr = {
+  let details = target_details hr.target (Http.find_header "host" hr.headers)
+  let (hostname, port) = split_host_port details.host
+  Request {
+    method: method_from_string hr.method,
+    path: details.path,
+    target: target_from_http hr.target,
+    original_url: details.original_url,
+    original_path: details.path,
+    scheme: details.scheme,
+    host: details.host,
+    hostname: hostname,
+    port: port,
+    query: details.query,
+    matches: [],
+    params: [],
+    headers: hr.headers,
+    body: Nothing,
   }
 }
 
@@ -850,6 +883,25 @@ pub fun to_handler_with : RequestParserOptions
 to_handler_with options app hr =
   with_request_parser_options options app (from_http hr)
 
+#@ Adapt an Edda app to SagaHttp's headers-first streaming request shape.
+#@ The resulting handler receives `BodyReader`, so route handlers can call
+#@ `read_body_chunk!`, `read_body_all!`, or `discard_body!`.
+pub fun to_streaming_handler : (Request -> Response needs {RequestParserConfig, BodyReader, ..e})
+  -> Http.StreamingRequest
+  -> Response
+  needs {BodyReader, ..e}
+to_streaming_handler app =
+  to_streaming_handler_with default_request_parser_options app
+
+#@ Adapt a streaming Edda app with explicit request parser options.
+pub fun to_streaming_handler_with : RequestParserOptions
+  -> (Request -> Response needs {RequestParserConfig, BodyReader, ..e})
+  -> Http.StreamingRequest
+  -> Response
+  needs {BodyReader, ..e}
+to_streaming_handler_with options app hr =
+  with_request_parser_options options app (from_streaming_http hr)
+
 fun multipart_boundary : String -> Maybe String
 multipart_boundary content_type = header_param "boundary" content_type
 
@@ -887,7 +939,9 @@ parse_multipart_parts options boundary bytes acc count =
       Ok _ -> case split_bytes delimiter (List.drop 2 bytes) {
         Just (part_bytes, rest) -> case check_limit options.max_part_bytes (List.length part_bytes) {
           Ok _ -> case parse_multipart_part options part_bytes {
-            Ok entry -> parse_multipart_parts options boundary rest (entry :: acc) (count + 1)
+            Ok entry ->
+              parse_multipart_parts options boundary rest (entry :: acc) (count
+                + 1)
             Err e -> Err e
           }
           Err (limit, actual) -> Err (MultipartPartTooLarge limit actual)
@@ -920,14 +974,16 @@ parse_multipart_part options bytes = case split_bytes [13, 10, 13, 10] bytes {
                     body: BitString.from_list body_bytes,
                   }),
                 )
-              Err (limit, actual) -> Err (MultipartFileTooLarge name limit actual)
+              Err (limit, actual) ->
+                Err (MultipartFileTooLarge name limit actual)
             }
             Nothing -> case check_limit options.max_text_bytes (List.length body_bytes) {
               Ok _ -> case BitString.to_string (BitString.from_list body_bytes) {
                 Ok value -> Ok (name, MultipartText value)
                 Err _ -> Err (MultipartTextNotUtf8 name)
               }
-              Err (limit, actual) -> Err (MultipartTextTooLarge name limit actual)
+              Err (limit, actual) ->
+                Err (MultipartTextTooLarge name limit actual)
             }
           }
           Nothing -> Err MultipartMissingName
@@ -1004,20 +1060,14 @@ fun parse_encoding_range : String -> Maybe EncodingRange
 parse_encoding_range part = {
   let encoding = String.to_lower (String.trim (first_header_part part))
   if encoding == "" then Nothing
-  else Just (EncodingRange {
-    encoding: encoding,
-    quality: accept_quality part,
-  })
+  else Just (EncodingRange { encoding: encoding, quality: accept_quality part })
 }
 
 fun parse_language_range : String -> Maybe LanguageRange
 parse_language_range part = {
   let tag = String.to_lower (String.trim (first_header_part part))
   if tag == "" then Nothing
-  else Just (LanguageRange {
-    tag: tag,
-    quality: accept_quality part,
-  })
+  else Just (LanguageRange { tag: tag, quality: accept_quality part })
 }
 
 fun accept_quality : String -> Int
@@ -1048,7 +1098,9 @@ parse_quality value = case String.split "." (String.trim value) {
 
 fun quality_fraction : String -> Maybe Int
 quality_fraction fraction =
-  if fraction == "" || String.length fraction > 3 || not (String.is_digit fraction) then Nothing
+  if fraction == ""
+    || String.length fraction > 3
+    || not (String.is_digit fraction) then Nothing
   else case Int.parse fraction {
     Just value -> case String.length fraction {
       1 -> Just (value * 100)
@@ -1164,12 +1216,13 @@ best_accept_candidate_loop ranges content_type best = case ranges {
 }
 
 fun accept_candidate_better : AcceptCandidate -> AcceptCandidate -> Bool
-accept_candidate_better candidate current =
-  candidate.quality > current.quality
-    || (candidate.quality == current.quality
-      && candidate.specificity > current.specificity)
+accept_candidate_better candidate current = candidate.quality > current.quality
+  || candidate.quality == current.quality
+    && candidate.specificity > current.specificity
 
-fun best_encoding_candidate : List EncodingRange -> String -> Maybe EncodingCandidate
+fun best_encoding_candidate : List EncodingRange
+  -> String
+  -> Maybe EncodingCandidate
 best_encoding_candidate ranges encoding = {
   let normalized = String.to_lower encoding
   let explicit = best_encoding_candidate_loop ranges normalized Nothing
@@ -1212,7 +1265,9 @@ best_encoding_candidate_loop ranges encoding best = case ranges {
   }
 }
 
-fun best_language_candidate : List LanguageRange -> String -> Maybe LanguageCandidate
+fun best_language_candidate : List LanguageRange
+  -> String
+  -> Maybe LanguageCandidate
 best_language_candidate ranges language = case best_language_candidate_loop ranges language Nothing {
   Just candidate ->
     if candidate.quality > 0 then Just candidate
@@ -1247,9 +1302,13 @@ best_language_candidate_loop ranges language best = case ranges {
   }
 }
 
-fun implicit_identity_candidate : String -> List EncodingRange -> Maybe EncodingCandidate
+fun implicit_identity_candidate : String
+  -> List EncodingRange
+  -> Maybe EncodingCandidate
 implicit_identity_candidate encoding ranges =
-  if encoding == "identity" && implicit_identity_quality ranges > 0 then Just (EncodingCandidate {
+  if encoding == "identity"
+    && implicit_identity_quality ranges
+      > 0 then Just (EncodingCandidate {
     encoding: encoding,
     quality: implicit_identity_quality ranges,
     specificity: 1,
@@ -1267,34 +1326,38 @@ implicit_identity_quality ranges = case List.find (fun r -> r.encoding
 }
 
 fun encoding_candidate_better : EncodingCandidate -> EncodingCandidate -> Bool
-encoding_candidate_better candidate current =
-  candidate.quality > current.quality
-    || (candidate.quality == current.quality
-      && candidate.specificity > current.specificity)
+encoding_candidate_better candidate current = candidate.quality
+  > current.quality
+  || candidate.quality == current.quality
+    && candidate.specificity > current.specificity
 
 fun language_candidate_better : LanguageCandidate -> LanguageCandidate -> Bool
-language_candidate_better candidate current =
-  candidate.quality > current.quality
-    || (candidate.quality == current.quality
-      && candidate.specificity > current.specificity)
+language_candidate_better candidate current = candidate.quality
+  > current.quality
+  || candidate.quality == current.quality
+    && candidate.specificity > current.specificity
 
 fun more_specific_accept_candidate : AcceptCandidate -> AcceptCandidate -> Bool
-more_specific_accept_candidate candidate current =
-  candidate.specificity > current.specificity
-    || (candidate.specificity == current.specificity
-      && candidate.quality > current.quality)
+more_specific_accept_candidate candidate current = candidate.specificity
+  > current.specificity
+  || candidate.specificity == current.specificity
+    && candidate.quality > current.quality
 
-fun more_specific_encoding_candidate : EncodingCandidate -> EncodingCandidate -> Bool
-more_specific_encoding_candidate candidate current =
-  candidate.specificity > current.specificity
-    || (candidate.specificity == current.specificity
-      && candidate.quality > current.quality)
+fun more_specific_encoding_candidate : EncodingCandidate
+  -> EncodingCandidate
+  -> Bool
+more_specific_encoding_candidate candidate current = candidate.specificity
+  > current.specificity
+  || candidate.specificity == current.specificity
+    && candidate.quality > current.quality
 
-fun more_specific_language_candidate : LanguageCandidate -> LanguageCandidate -> Bool
-more_specific_language_candidate candidate current =
-  candidate.specificity > current.specificity
-    || (candidate.specificity == current.specificity
-      && candidate.quality > current.quality)
+fun more_specific_language_candidate : LanguageCandidate
+  -> LanguageCandidate
+  -> Bool
+more_specific_language_candidate candidate current = candidate.specificity
+  > current.specificity
+  || candidate.specificity == current.specificity
+    && candidate.quality > current.quality
 
 fun encoding_specificity : String -> String -> Int
 encoding_specificity range encoding =
@@ -1431,7 +1494,8 @@ split_quoted_non_separator separator byte rest current acc in_quotes escaped =
     else split_quoted_bytes separator rest (34 :: current) acc (not in_quotes) False
   }
   else if byte == 92 then {
-    if in_quotes && not escaped then split_quoted_bytes separator rest (92 :: current) acc in_quotes True
+    if in_quotes
+      && not escaped then split_quoted_bytes separator rest (92 :: current) acc in_quotes True
     else split_quoted_bytes separator rest (92 :: current) acc in_quotes False
   }
   else split_quoted_bytes separator rest (byte :: current) acc in_quotes False
@@ -1439,7 +1503,8 @@ split_quoted_non_separator separator byte rest current acc in_quotes escaped =
 fun decode_header_param_value : String -> String
 decode_header_param_value value =
   if String.starts_with "\"" value && String.ends_with "\"" value then {
-    unescape_quoted_header_value (String.slice 1 (String.length value - 2) value)
+    unescape_quoted_header_value (String.slice 1 (String.length value
+      - 2) value)
   }
   else value
 
@@ -1456,7 +1521,8 @@ unescape_quoted_header_bytes bytes acc = case bytes {
 }
 
 fun bytes_to_string : List Int -> String
-bytes_to_string bytes = BitString.to_string_unchecked (BitString.from_list bytes)
+bytes_to_string bytes =
+  BitString.to_string_unchecked (BitString.from_list bytes)
 
 fun split_bytes : List Int -> List Int -> Maybe (List Int, List Int)
 split_bytes needle haystack = split_bytes_loop needle haystack []
@@ -1545,8 +1611,7 @@ validate_urlencoded_fields options entries = case entries {
       Err (limit, actual) ->
         Err (UrlEncodedFieldValueTooLarge name limit actual)
     }
-    Err (limit, actual) ->
-      Err (UrlEncodedFieldNameTooLarge name limit actual)
+    Err (limit, actual) -> Err (UrlEncodedFieldNameTooLarge name limit actual)
   }
 }
 

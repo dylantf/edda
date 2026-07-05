@@ -11,7 +11,9 @@ import Edda.Request (
   RequestParserConfig,
   RequestParserOptions,
   default_request_parser_options,
-  to_handler_with
+  to_handler_with,
+  to_streaming_handler_with,
+  BodyReader
 )
 import Edda.Response (not_found)
 import Edda.Security (
@@ -49,7 +51,8 @@ default_config = Http.default_config
 #@ security headers, and a 404 fallback route.
 pub fun create_app : App
 create_app =
-  App default_config default_request_parser_options SecurityHeadersDefaults (fun _ _ -> not_found) Nothing
+  App default_config default_request_parser_options SecurityHeadersDefaults (fun _ _ ->
+    not_found) Nothing
 
 #@ Set the app router.
 #@
@@ -108,31 +111,59 @@ start (App config options policy on_request events) = {
         Ok handle -> Ok (RunningApp handle)
       }
   case events {
-    Just (ServerEventHandler server_events) -> run () with {
-      beam_actor,
-      server_events,
-    }
-    Nothing -> run () with {
-      beam_actor,
-      discard_events,
-    }
+    Just (ServerEventHandler server_events) -> run () with {beam_actor, server_events}
+    Nothing -> run () with {beam_actor, discard_events}
+  }
+}
+
+#@ Start an Edda app with a headers-first streaming router.
+#@
+#@ The supplied routes receive `RequestParserConfig` plus `BodyReader`.
+#@ The request's `body` field is `Nothing`; consume the body with
+#@ `read_body_chunk!`, `read_body_all!`, or `discard_body!`.
+pub fun start_streaming : App
+  -> (Request -> Response needs {RequestParserConfig, BodyReader})
+  -> Result RunningApp String
+start_streaming (App config options policy _ events) routes = {
+  let request_handler =
+    fun req ->
+      apply_security_headers_config policy (to_streaming_handler_with options routes req)
+  let run =
+    fun () ->
+      case Http.serve_streaming config request_handler {
+        Err e -> Err e
+        Ok handle -> Ok (RunningApp handle)
+      }
+  case events {
+    Just (ServerEventHandler server_events) -> run () with {beam_actor, server_events}
+    Nothing -> run () with {beam_actor, discard_events}
   }
 }
 
 #@ Wait until a running app shuts down.
 pub fun wait : RunningApp -> Unit
-wait (RunningApp handle) =
-  Http.await_shutdown handle with {beam_actor}
+wait (RunningApp handle) = Http.await_shutdown handle with {beam_actor}
 
 #@ Request shutdown and wait for active connections to drain.
 pub fun shutdown : RunningApp -> Int -> ShutdownResult
-shutdown (RunningApp handle) deadline_ms =
-  Http.shutdown_and_wait handle deadline_ms with {beam_actor}
+shutdown (RunningApp handle) deadline_ms = Http.shutdown_and_wait handle deadline_ms with {beam_actor}
 
 #@ Start an Edda app and block until it shuts down. If no server-event handler
 #@ was configured, discards server events.
 pub fun serve : App -> Result Unit String
 serve app = case start app {
+  Err e -> Err e
+  Ok running -> {
+    wait running
+    Ok ()
+  }
+}
+
+#@ Start a streaming Edda app and block until it shuts down.
+pub fun serve_streaming : App
+  -> (Request -> Response needs {RequestParserConfig, BodyReader})
+  -> Result Unit String
+serve_streaming app routes = case start_streaming app routes {
   Err e -> Err e
   Ok running -> {
     wait running

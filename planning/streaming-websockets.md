@@ -22,46 +22,56 @@ This did not require `saga_http` changes.
 
 ## 2. Split Request Parsing Into Headers First
 
+Status: done.
+
 Request streaming requires `saga_http` to stop fully buffering the body before
 calling the handler.
 
-- Introduce an internal parsed-head type containing method, target, version,
+- Introduced an internal parsed-head type containing method, target, version,
   headers, peer, body framing, and any already-read body bytes.
-- Keep current `parse_request` as the buffered compatibility path.
-- Add a lower-level parse function that reads through headers and validates
+- Kept current `parse_request` as the buffered compatibility path.
+- Added a lower-level parse function that reads through headers and validates
   framing without consuming the full body.
-- Preserve existing limits and failures: header caps, bad framing,
+- Preserved existing limits and failures: header caps, bad framing,
   `Expect: 100-continue`, unsupported versions, and malformed targets.
 
 This is the main prerequisite for both request streaming and HTTP upgrades.
 
 ## 3. Add a Request Body Reader Capability
 
+Status: done.
+
 Model request body consumption as an explicit capability instead of embedding
 feature-heavy state in Edda's `Request`.
 
-- Add a `RequestBody` effect or opaque reader type in `saga_http`.
-- Provide operations such as `read_chunk`, `read_all`, and `discard_remaining`.
-- Support both `Content-Length` and `Transfer-Encoding: chunked` behind the
+- Added a `BodyReader` effect in `saga_http`.
+- Provides `read_body_chunk!`, `read_body_all!`, and `discard_body!`.
+- Supports both `Content-Length` and `Transfer-Encoding: chunked` behind the
   same reader surface.
-- Enforce `max_body_size`, `read_timeout_ms`, and `total_body_timeout_ms`
+- Enforces `max_body_size`, `read_timeout_ms`, and `total_body_timeout_ms`
   while reading.
-- Ensure leftovers are handled deliberately so keep-alive and pipelining policy
+- Handles leftovers deliberately so keep-alive and pipelining policy
   remain correct.
 
-The buffered `Request.body : Maybe BitString` path can be implemented by
-calling `read_all`.
+The buffered `Request.body : Maybe BitString` path remains available through
+the existing `parse_request` flow.
 
 ## 4. Add Edda Request Streaming Helpers
+
+Status: basic adapter done; convenience helpers still open.
 
 Once `saga_http` can hand a body reader to user code, Edda can provide small
 helpers without bloating `Request`.
 
-- Keep the normal Edda `Request` shape lean.
-- Add helpers for routes that opt into streamed bodies.
-- Add `body_bytes` and `body_text` fallbacks that buffer through the reader.
-- Decide whether parser options live in the existing `RequestParserConfig`
-  effect or a new streaming-body policy effect.
+- Kept the normal Edda `Request` shape lean. Streaming requests set
+  `body: Nothing` and expose the body through `BodyReader`.
+- Added `from_streaming_http`, `to_streaming_handler`,
+  `to_streaming_handler_with`, `start_streaming`, and `serve_streaming`.
+- Re-exported `BodyReader` through Edda's request surface.
+- Added an E2E test that starts a streaming Edda app, sends a raw POST, and
+  reads the body with `read_body_all!`.
+- Still open: decide whether Edda should add convenience helpers like
+  streaming `body_bytes` / `body_text` wrappers that buffer through the reader.
 
 This should preserve the current simple route style for apps that only need
 buffered bodies.
