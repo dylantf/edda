@@ -12,6 +12,7 @@ import Edda (
   OriginTarget,
   default_static_options,
   static_dir,
+  static_dir_streaming,
   static_dir_with,
   Skip
 )
@@ -42,8 +43,8 @@ with_header name value request =
 fun run_static : (Unit -> Response needs {Skip, File}) -> Response
 run_static run = run () with {
   fs,
-  skip () = Http.text 599 "skipped",
-  method_not_allowed _ = Http.text 598 "method not allowed",
+  skip () = Http.text 599 "skipped"
+  method_not_allowed _ = Http.text 598 "method not allowed"
 }
 
 fun header : String -> Response -> Maybe String
@@ -53,7 +54,7 @@ fun body_size : Response -> Int
 body_size resp = case resp.body {
   Http.Buffered text -> String.length text
   Http.BufferedBytes body -> BitString.size body
-  _ -> -1
+  _ -> 0 - 1
 }
 
 fun body_text : Response -> String
@@ -70,8 +71,9 @@ pub fun tests : Unit -> Unit needs {Testing}
 tests () = {
   describe "Static files" (fun () -> {
     test "static_dir serves GET files with inferred content type" (fun () -> {
-      let resp = run_static (fun () ->
-        static_dir "/static" "src/static" (req GET "/static/cats/cat1.jpg"))
+      let resp =
+        run_static (fun () ->
+          static_dir "/static" "src/static" (req GET "/static/cats/cat1.jpg"))
       assert_eq resp.status 200
       assert_eq (header "content-type" resp) (Just "image/jpeg")
       assert_eq (header "accept-ranges" resp) (Just "bytes")
@@ -87,8 +89,9 @@ tests () = {
     })
 
     test "static_dir serves HEAD files without a body" (fun () -> {
-      let resp = run_static (fun () ->
-        static_dir "/static" "src/static" (req HEAD "/static/cats/cat1.jpg"))
+      let resp =
+        run_static (fun () ->
+          static_dir "/static" "src/static" (req HEAD "/static/cats/cat1.jpg"))
       assert_eq resp.status 200
       assert_eq (header "content-type" resp) (Just "image/jpeg")
       assert_eq (body_size resp) 0
@@ -100,23 +103,24 @@ tests () = {
           cache_control: Just "public, max-age=60",
           index_file: Just "guide.json",
         }
-      let resp = run_static (fun () ->
-        static_dir_with options "/docs" "docs" (req GET "/docs"))
+      let resp =
+        run_static (fun () ->
+          static_dir_with options "/docs" "docs" (req GET "/docs"))
       assert_eq resp.status 200
       assert_eq (header "content-type" resp) (Just "application/json")
       assert_eq (header "cache-control" resp) (Just "public, max-age=60")
     })
 
     test "static_dir returns 304 for matching If-None-Match" (fun () -> {
-      let first = run_static (fun () ->
-        static_dir "/docs" "docs" (req GET "/docs/guide.json"))
+      let first =
+        run_static (fun () ->
+          static_dir "/docs" "docs" (req GET "/docs/guide.json"))
       case header "etag" first {
         Just etag -> {
           let request =
             req GET "/docs/guide.json"
-              |> with_header "If-None-Match" etag
-          let second = run_static (fun () ->
-            static_dir "/docs" "docs" request)
+            |> with_header "If-None-Match" etag
+          let second = run_static (fun () -> static_dir "/docs" "docs" request)
           assert_eq second.status 304
           assert_eq (header "etag" second) (Just etag)
           assert_eq (body_size second) 0
@@ -126,15 +130,15 @@ tests () = {
     })
 
     test "static_dir returns 304 for matching If-Modified-Since" (fun () -> {
-      let first = run_static (fun () ->
-        static_dir "/docs" "docs" (req GET "/docs/guide.json"))
+      let first =
+        run_static (fun () ->
+          static_dir "/docs" "docs" (req GET "/docs/guide.json"))
       case header "last-modified" first {
         Just last_modified -> {
           let request =
             req GET "/docs/guide.json"
-              |> with_header "If-Modified-Since" last_modified
-          let second = run_static (fun () ->
-            static_dir "/docs" "docs" request)
+            |> with_header "If-Modified-Since" last_modified
+          let second = run_static (fun () -> static_dir "/docs" "docs" request)
           assert_eq second.status 304
           assert_eq (header "last-modified" second) (Just last_modified)
           assert_eq (body_size second) 0
@@ -146,9 +150,8 @@ tests () = {
     test "static_dir serves single byte ranges" (fun () -> {
       let request =
         req GET "/docs/guide.json"
-          |> with_header "Range" "bytes=0-3"
-      let resp = run_static (fun () ->
-        static_dir "/docs" "docs" request)
+        |> with_header "Range" "bytes=0-3"
+      let resp = run_static (fun () -> static_dir "/docs" "docs" request)
       assert_eq resp.status 206
       case header "content-range" resp {
         Just value -> assert_true (String.starts_with "bytes 0-3/" value)
@@ -157,6 +160,42 @@ tests () = {
       assert_eq (header "content-length" resp) (Just "4")
       assert_eq (body_size resp) 4
       assert_eq (body_text resp) "{\n  "
+    })
+
+    test "static_dir_streaming builds chunked file responses without buffering" (fun () -> {
+      let buffered =
+        run_static (fun () ->
+          static_dir "/docs" "docs" (req GET "/docs/guide.json"))
+      let resp =
+        run_static (fun () ->
+          static_dir_streaming "/docs" "docs" (req GET "/docs/guide.json"))
+      assert_eq resp.status 200
+      assert_eq (header "content-type" resp) (Just "application/json")
+      assert_eq (header "accept-ranges" resp) (Just "bytes")
+      assert_eq (header "content-length" resp) Nothing
+      case header "etag" resp {
+        Just _ -> assert_true True
+        Nothing -> assert_true False
+      }
+      assert_eq (header "etag" resp) (header "etag" buffered)
+      assert_eq (body_size resp) (0 - 1)
+    })
+
+    test "static_dir_streaming preserves single byte range responses" (fun () -> {
+      let request =
+        req GET "/docs/guide.json"
+        |> with_header "Range" "bytes=0-3"
+      let buffered = run_static (fun () -> static_dir "/docs" "docs" request)
+      let resp =
+        run_static (fun () -> static_dir_streaming "/docs" "docs" request)
+      assert_eq resp.status 206
+      assert_eq (header "content-length" resp) Nothing
+      assert_eq (header "etag" resp) (header "etag" buffered)
+      case header "content-range" resp {
+        Just value -> assert_true (String.starts_with "bytes 0-3/" value)
+        Nothing -> assert_true False
+      }
+      assert_eq (body_size resp) (0 - 1)
     })
   })
 }

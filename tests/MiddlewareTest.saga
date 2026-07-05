@@ -1,18 +1,23 @@
 module MiddlewareTest
 
+import Std.BitString
+import Std.Ref (Ref, MutRef, beam_ref)
 import Std.Test (Testing, describe, test, assert_eq)
 import Edda (
   Request,
   Method,
   GET,
   OriginTarget,
+  CompressionOptions,
+  use_compression,
+  use_compression_with,
   use_request,
   use_response,
   use_panic_recovery,
   default_panic_response,
   with_header
 )
-import SagaHttp.Http as Http (Response)
+import SagaHttp.Http as Http (Response, Chunked)
 
 fun req : Method -> String -> Request
 req method path = Request {
@@ -32,10 +37,21 @@ req method path = Request {
   body: Nothing,
 }
 
+fun with_request_header : String -> String -> Request -> Request
+with_request_header name value request =
+  { request | headers: request.headers <> [(name, value)] }
+
 fun body_text : Response -> String
 body_text resp = case resp.body {
   Http.Buffered text -> text
   _ -> "<<non-text response>>"
+}
+
+fun body_bytes : Response -> BitString
+body_bytes resp = case resp.body {
+  Http.Buffered text -> BitString.from_string text
+  Http.BufferedBytes bytes -> bytes
+  _ -> <<>>
 }
 
 fun header : String -> Response -> Maybe String
@@ -43,6 +59,54 @@ header name response = Http.find_header name response.headers
 
 fun path_app : Request -> Response
 path_app request = Http.text 200 request.path
+
+fun json_app : Request -> Response
+json_app _ =
+  Http.bytes 200 [
+    ("Content-Type", "application/json"),
+    ("ETag", "abc"),
+  ] (BitString.from_string "{\"ok\":true}")
+
+fun image_app : Request -> Response
+image_app _ =
+  Http.bytes 200 [
+    ("Content-Type", "image/jpeg"),
+  ] (BitString.from_string "image bytes")
+
+fun streamed_app : Request -> Response
+streamed_app _ =
+  Http.stream 200 [
+    ("Content-Type", "text/plain"),
+  ] (fun () -> write_chunk! (BitString.from_string "hello stream"))
+
+fun gzip_options : CompressionOptions
+gzip_options = CompressionOptions { min_size: 0 }
+
+fun gzip_magic : Response -> List Int
+gzip_magic resp = case BitString.to_list (body_bytes resp) {
+  a :: b :: _ -> [a, b]
+  other -> other
+}
+
+fun collect_chunks : MutRef (List BitString) -> Handler Chunked needs {Ref}
+collect_chunks chunks = handler for Chunked needs {Ref} {
+  write_chunk chunk = {
+    let _ = modify! chunks (fun parts -> parts <> [chunk])
+    resume ()
+  }
+  return _ = ()
+}
+
+fun streamed_bytes : Response -> BitString needs {Ref}
+streamed_bytes resp = case resp.body {
+  Http.Streamed producer -> {
+    let chunks = new! []
+    let h = collect_chunks chunks
+    let _ = producer () with h
+    BitString.concat (get! chunks)
+  }
+  _ -> <<>>
+}
 
 pub fun tests : Unit -> Unit needs {Testing}
 tests () = {
@@ -74,8 +138,8 @@ tests () = {
     })
 
     test "use_panic_recovery turns panics into responses" (fun () -> {
-      let app = use_panic_recovery default_panic_response (fun _ ->
-        panic "boom")
+      let app =
+        use_panic_recovery default_panic_response (fun _ -> panic "boom")
       let resp = app (req GET "/panic")
       assert_eq resp.status 500
       assert_eq (body_text resp) "internal error: boom"
@@ -90,6 +154,59 @@ tests () = {
       assert_eq resp.status 200
       assert_eq (body_text resp) "/once"
       assert_eq (header "x-outer" resp) (Just "seen")
+    })
+
+    test "use_compression gzips eligible buffered responses" (fun () -> {
+      let app = json_app |> use_compression_with gzip_options
+      let request =
+        req GET "/json"
+        |> with_request_header "Accept-Encoding" "gzip"
+      let resp = app request
+      assert_eq resp.status 200
+      assert_eq (header "content-encoding" resp) (Just "gzip")
+      assert_eq (header "vary" resp) (Just "Accept-Encoding")
+      assert_eq (header "etag" resp) Nothing
+      assert_eq (gzip_magic resp) [31, 139]
+    })
+
+    test "use_compression varies but skips when gzip is not accepted" (fun () -> {
+      let app = json_app |> use_compression_with gzip_options
+      let request =
+        req GET "/json"
+        |> with_request_header "Accept-Encoding" "br"
+      let resp = app request
+      assert_eq (header "content-encoding" resp) Nothing
+      assert_eq (header "vary" resp) (Just "Accept-Encoding")
+      assert_eq (header "etag" resp) (Just "abc")
+    })
+
+    test "use_compression skips already-compressed-looking content" (fun () -> {
+      let app = image_app |> use_compression_with gzip_options
+      let request =
+        req GET "/image"
+        |> with_request_header "Accept-Encoding" "gzip"
+      let resp = app request
+      assert_eq (header "content-encoding" resp) Nothing
+      assert_eq (header "vary" resp) Nothing
+      assert_eq (body_bytes resp) (BitString.from_string "image bytes")
+    })
+
+    test "use_compression wraps eligible streamed responses" (fun () -> {
+      let app = streamed_app |> use_compression
+      let request =
+        req GET "/stream"
+        |> with_request_header "Accept-Encoding" "gzip"
+      let resp = app request
+      assert_eq (header "content-encoding" resp) (Just "gzip")
+      assert_eq (header "vary" resp) (Just "Accept-Encoding")
+      case resp.body {
+        Http.Streamed _ -> assert_eq True True
+        _ -> assert_eq True False
+      }
+      assert_eq (BitString.to_list (BitString.slice 0 2 (streamed_bytes resp with beam_ref))) [
+        31,
+        139,
+      ]
     })
   })
 }

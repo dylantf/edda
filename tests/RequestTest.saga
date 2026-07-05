@@ -1,7 +1,7 @@
 module RequestTest
 
 import Std.BitString
-import Std.Test (Testing, describe, test, assert_eq)
+import Std.Test (Testing, Test, describe, test, assert_eq)
 import Edda (
   Method,
   GET,
@@ -9,10 +9,17 @@ import Edda (
   AcceptRange,
   EncodingRange,
   LanguageRange,
+  MultipartFile,
+  MultipartFilePart,
   MultipartFileTooLarge,
+  MultipartMalformed,
+  MultipartSink,
+  MultipartTempFile,
+  MultipartTempOptions,
   MultipartText,
   UrlEncodedFieldValueTooLarge,
   UrlEncodedTotalTooLarge,
+  BodyReader,
   accept_encoding_ranges,
   accept_language_ranges,
   accept_ranges,
@@ -36,6 +43,11 @@ import Edda (
   multipart_values_with,
   multipart_get,
   multipart_file,
+  multipart_temp_file,
+  multipart_temp_text,
+  delete_multipart_temp_files,
+  stream_multipart,
+  stream_multipart_to_temp_files_with,
   preferred_content_encoding,
   preferred_content_type,
   preferred_language,
@@ -45,7 +57,7 @@ import Edda (
 import Edda.Request as Req (Request, OriginTarget)
 
 fun req : Method -> String -> Req.Request
-req method path = Req.Request {
+req method path = Request {
   method: method,
   path: path,
   target: Req.OriginTarget path Nothing,
@@ -70,14 +82,13 @@ with_header name value request =
   { request | headers: request.headers <> [(name, value)] }
 
 fun with_body : String -> Req.Request -> Req.Request
-with_body value request =
-  { request | body: Just (BitString.from_string value) }
+with_body value request = { request | body: Just (BitString.from_string value) }
 
 fun multipart_req : String -> Req.Request
 multipart_req body =
   req POST "/upload"
-    |> with_header "Content-Type" "multipart/form-data; boundary=\"abc\""
-    |> with_body body
+  |> with_header "Content-Type" "multipart/form-data; boundary=\"abc\""
+  |> with_body body
 
 fun multipart_body : String
 multipart_body = "--abc\r\n"
@@ -104,13 +115,48 @@ with_default_parser_options run = run () with {
   request_parser_options () = resume default_request_parser_options
 }
 
+handler multipart_body_reader for BodyReader {
+  read_body_chunk _ = resume Ok (Just (BitString.from_string multipart_body))
+  read_body_all _ = resume Ok (BitString.from_string multipart_body)
+  discard_body _ = resume Ok ()
+}
+
+handler expect_file_bytes for MultipartSink {
+  write_multipart_chunk chunk = case BitString.to_string chunk {
+    Ok "bytes" -> resume Ok ()
+    _ -> resume Err (MultipartMalformed "unexpected streamed file bytes")
+  }
+}
+
+fun assert_buffered_upload_file : MultipartFile -> Unit needs {Test}
+assert_buffered_upload_file file = {
+  assert_eq file.filename "semi; quote\" slash\\.txt"
+  assert_eq file.content_type (Just "text/plain")
+  assert_eq (BitString.to_string file.body) (Ok "bytes")
+}
+
+fun assert_extended_upload_file : MultipartFile -> Unit needs {Test}
+assert_extended_upload_file file = assert_eq file.filename "cafe notes+v1.txt"
+
+fun multipart_part_entry : MultipartFilePart -> String
+multipart_part_entry part =
+  $"file:{part.name}:{part.filename}:{debug part.content_type}"
+
+fun assert_temp_upload_file : MultipartTempFile -> Unit needs {Test}
+assert_temp_upload_file file = {
+  assert_eq file.filename "semi; quote\" slash\\.txt"
+  assert_eq file.safe_filename Nothing
+  assert_eq file.content_type (Just "text/plain")
+  assert_eq file.size 5
+}
+
 pub fun tests : Unit -> Unit needs {Testing}
 tests () = {
   describe "Request helpers" (fun () -> {
     test "query_values decodes urlencoded values and preserves duplicates" (fun () -> {
       let request =
         req POST "/search"
-          |> with_query "q=hello+world&tag=a&tag=b%21"
+        |> with_query "q=hello+world&tag=a&tag=b%21"
       let result = with_default_parser_options (fun () -> query_values request)
       case result {
         Ok values -> {
@@ -129,8 +175,8 @@ tests () = {
     test "form_values decodes application/x-www-form-urlencoded bodies" (fun () -> {
       let request =
         req POST "/form"
-          |> with_header "Content-Type" "application/x-www-form-urlencoded; charset=utf-8"
-          |> with_body "name=Alice+Smith&tags=demo&tags=forms"
+        |> with_header "Content-Type" "application/x-www-form-urlencoded; charset=utf-8"
+        |> with_body "name=Alice+Smith&tags=demo&tags=forms"
       case with_default_parser_options (fun () -> form_values request) {
         Ok values -> {
           assert_eq (form_get "name" values) (Just "Alice Smith")
@@ -142,7 +188,9 @@ tests () = {
 
     test "query_values_with enforces total byte limits" (fun () -> {
       let options = { default_urlencoded_options | max_total_bytes: Just 3 }
-      let result = query_values_with options (req POST "/search" |> with_query "name=alice")
+      let result =
+        query_values_with options (req POST "/search"
+        |> with_query "name=alice")
       case result {
         Err (UrlEncodedTotalTooLarge limit actual) -> {
           assert_eq limit 3
@@ -153,10 +201,10 @@ tests () = {
     })
 
     test "query_values reads ambient parser options" (fun () -> {
-      let options = {
-        default_request_parser_options |
-        urlencoded: { default_urlencoded_options | max_total_bytes: Just 3 },
-      }
+      let options =
+        { default_request_parser_options |
+          urlencoded: { default_urlencoded_options | max_total_bytes: Just 3 },
+        }
       let request = req POST "/search" |> with_query "name=alice"
       let result = query_values request with {
         request_parser_options () = resume options
@@ -171,11 +219,12 @@ tests () = {
     })
 
     test "form_values_with enforces decoded field value byte limits" (fun () -> {
-      let options = { default_urlencoded_options | max_field_value_bytes: Just 4 }
+      let options =
+        { default_urlencoded_options | max_field_value_bytes: Just 4 }
       let request =
         req POST "/form"
-          |> with_header "Content-Type" "application/x-www-form-urlencoded"
-          |> with_body "name=Alice"
+        |> with_header "Content-Type" "application/x-www-form-urlencoded"
+        |> with_body "name=Alice"
       let result = form_values_with options request
       case result {
         Err (FormUrlEncodedError (UrlEncodedFieldValueTooLarge name limit actual)) -> {
@@ -190,8 +239,8 @@ tests () = {
     test "cookies parses duplicate headers and percent escapes" (fun () -> {
       let request =
         req POST "/session"
-          |> with_header "Cookie" "session=abc%20123; theme=light"
-          |> with_header "Cookie" "theme=dark"
+        |> with_header "Cookie" "session=abc%20123; theme=light"
+        |> with_header "Cookie" "theme=dark"
       assert_eq (cookies request) [
         ("session", "abc 123"),
         ("theme", "light"),
@@ -206,13 +255,16 @@ tests () = {
         AcceptRange { media_type: "*/*", quality: 1000 },
       ]
       assert_eq (accepts "application/json" request) True
-      assert_eq (preferred_content_type ["text/html", "application/json"] request) (Just "text/html")
+      assert_eq (preferred_content_type [
+        "text/html",
+        "application/json",
+      ] request) (Just "text/html")
     })
 
     test "accept_ranges parses q-values and quoted commas" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept" "text/plain; note=\"a,b\"; q=0.4, application/json;q=0.75, image/png;q=0"
+        |> with_header "Accept" "text/plain; note=\"a,b\"; q=0.4, application/json;q=0.75, image/png;q=0"
       assert_eq (accept_ranges request) [
         AcceptRange { media_type: "text/plain", quality: 400 },
         AcceptRange { media_type: "application/json", quality: 750 },
@@ -223,30 +275,39 @@ tests () = {
     test "preferred_content_type uses q-values before server order" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept" "text/html;q=0.5, application/json;q=0.9"
-      assert_eq (preferred_content_type ["text/html", "application/json"] request) (Just "application/json")
+        |> with_header "Accept" "text/html;q=0.5, application/json;q=0.9"
+      assert_eq (preferred_content_type [
+        "text/html",
+        "application/json",
+      ] request) (Just "application/json")
     })
 
     test "preferred_content_type uses specificity to break q ties" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept" "application/*;q=0.8, application/json;q=0.8"
-      assert_eq (preferred_content_type ["application/xml", "application/json"] request) (Just "application/json")
+        |> with_header "Accept" "application/*;q=0.8, application/json;q=0.8"
+      assert_eq (preferred_content_type [
+        "application/xml",
+        "application/json",
+      ] request) (Just "application/json")
     })
 
     test "q=0 marks a content type unacceptable" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept" "*/*;q=0, application/json;q=1"
+        |> with_header "Accept" "*/*;q=0, application/json;q=1"
       assert_eq (accepts "text/html" request) False
       assert_eq (accepts "application/json" request) True
-      assert_eq (preferred_content_type ["text/html", "application/json"] request) (Just "application/json")
+      assert_eq (preferred_content_type [
+        "text/html",
+        "application/json",
+      ] request) (Just "application/json")
     })
 
     test "specific q=0 overrides Accept wildcards" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept" "*/*;q=1, text/html;q=0"
+        |> with_header "Accept" "*/*;q=1, text/html;q=0"
       assert_eq (accepts "text/html" request) False
       assert_eq (accepts "application/json" request) True
     })
@@ -263,7 +324,7 @@ tests () = {
     test "Accept-Encoding parses q-values and chooses preferred encoding" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept-Encoding" "gzip;q=0.5, br;q=1, zstd;q=0"
+        |> with_header "Accept-Encoding" "gzip;q=0.5, br;q=1, zstd;q=0"
       assert_eq (accept_encoding_ranges request) [
         EncodingRange { encoding: "gzip", quality: 500 },
         EncodingRange { encoding: "br", quality: 1000 },
@@ -276,15 +337,17 @@ tests () = {
     test "identity encoding is acceptable unless excluded" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept-Encoding" "gzip;q=1"
+        |> with_header "Accept-Encoding" "gzip;q=1"
       assert_eq (accepts_encoding "identity" request) True
-      assert_eq (preferred_content_encoding ["identity"] request) (Just "identity")
+      assert_eq (preferred_content_encoding [
+        "identity",
+      ] request) (Just "identity")
     })
 
     test "specific encoding q=0 overrides wildcard" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept-Encoding" "*;q=1, gzip;q=0"
+        |> with_header "Accept-Encoding" "*;q=1, gzip;q=0"
       assert_eq (accepts_encoding "gzip" request) False
       assert_eq (accepts_encoding "br" request) True
     })
@@ -292,9 +355,12 @@ tests () = {
     test "wildcard q=0 excludes implicit identity" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept-Encoding" "gzip;q=1, *;q=0"
+        |> with_header "Accept-Encoding" "gzip;q=1, *;q=0"
       assert_eq (accepts_encoding "identity" request) False
-      assert_eq (preferred_content_encoding ["identity", "gzip"] request) (Just "gzip")
+      assert_eq (preferred_content_encoding [
+        "identity",
+        "gzip",
+      ] request) (Just "gzip")
     })
 
     test "missing Accept-Language accepts any offered language" (fun () -> {
@@ -309,7 +375,7 @@ tests () = {
     test "Accept-Language parses q-values and chooses preferred language" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept-Language" "en-US,en;q=0.9,nb;q=0.7,fr;q=0"
+        |> with_header "Accept-Language" "en-US,en;q=0.9,nb;q=0.7,fr;q=0"
       assert_eq (accept_language_ranges request) [
         LanguageRange { tag: "en-us", quality: 1000 },
         LanguageRange { tag: "en", quality: 900 },
@@ -323,14 +389,14 @@ tests () = {
     test "preferred_language uses specificity to break q ties" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept-Language" "en;q=0.8, en-US;q=0.8"
+        |> with_header "Accept-Language" "en;q=0.8, en-US;q=0.8"
       assert_eq (preferred_language ["en-GB", "en-US"] request) (Just "en-US")
     })
 
     test "specific language q=0 overrides broader ranges" (fun () -> {
       let request =
         req POST "/resource"
-          |> with_header "Accept-Language" "en-US;q=0, en;q=1"
+        |> with_header "Accept-Language" "en-US;q=0, en;q=1"
       assert_eq (accepts_language "en-US" request) False
       assert_eq (accepts_language "en-GB" request) True
     })
@@ -345,7 +411,9 @@ tests () = {
     })
 
     test "multipart_values parses quoted parameters and file parts" (fun () -> {
-      let result = with_default_parser_options (fun () -> multipart_values (multipart_req multipart_body))
+      let result =
+        with_default_parser_options (fun () ->
+          multipart_values (multipart_req multipart_body))
       case result {
         Ok values -> {
           case multipart_get "caption" values {
@@ -353,10 +421,43 @@ tests () = {
             _ -> assert_eq True False
           }
           case multipart_file "upload" values {
+            Just file -> assert_buffered_upload_file file
+            Nothing -> assert_eq True False
+          }
+        }
+        Err _ -> assert_eq True False
+      }
+    })
+
+    test "stream_multipart buffers text and streams file parts to a sink" (fun () -> {
+      let on_text = fun name value acc -> Ok (acc <> [$"text:{name}={value}"])
+      let on_file =
+        fun part acc ->
+          Ok (acc <> [multipart_part_entry part], expect_file_bytes)
+      let result =
+        with_default_parser_options (fun () ->
+          stream_multipart (multipart_req "") [] on_text on_file with multipart_body_reader)
+      assert_eq result (Ok [
+        "text:caption=hello",
+        "file:upload:semi; quote\" slash\\.txt:Just(\"text/plain\")",
+      ])
+    })
+
+    test "stream_multipart_to_temp_files writes files to caller-owned paths" (fun () -> {
+      let temp_options = MultipartTempOptions {
+        directory: "/tmp",
+        filename_prefix: "edda-request-test-upload",
+      }
+      let result =
+        with_default_parser_options (fun () ->
+          stream_multipart_to_temp_files_with temp_options (multipart_req "") with multipart_body_reader)
+      case result {
+        Ok values -> {
+          assert_eq (multipart_temp_text "caption" values) (Just "hello")
+          case multipart_temp_file "upload" values {
             Just file -> {
-              assert_eq file.filename "semi; quote\" slash\\.txt"
-              assert_eq file.content_type (Just "text/plain")
-              assert_eq (BitString.to_string file.body) (Ok "bytes")
+              assert_temp_upload_file file
+              assert_eq (delete_multipart_temp_files values) (Ok ())
             }
             Nothing -> assert_eq True False
           }
@@ -366,10 +467,12 @@ tests () = {
     })
 
     test "multipart_values prefers extended filename parameters" (fun () -> {
-      let result = with_default_parser_options (fun () -> multipart_values (multipart_req multipart_extended_filename_body))
+      let result =
+        with_default_parser_options (fun () ->
+          multipart_values (multipart_req multipart_extended_filename_body))
       case result {
         Ok values -> case multipart_file "upload" values {
-          Just file -> assert_eq file.filename "cafe notes+v1.txt"
+          Just file -> assert_extended_upload_file file
           Nothing -> assert_eq True False
         }
         Err _ -> assert_eq True False

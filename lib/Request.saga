@@ -333,15 +333,45 @@ pub record MultipartFile {
   body: BitString,
 }
 
+#@ Metadata for a file part in a streaming multipart body.
+pub record MultipartFilePart {
+  name: String,
+  filename: String,
+  content_type: Maybe String,
+  headers: List (String, String),
+}
+
+#@ A file part written to an opt-in temporary upload path.
+pub record MultipartTempFile {
+  name: String,
+  filename: String,
+  safe_filename: Maybe String,
+  content_type: Maybe String,
+  headers: List (String, String),
+  path: String,
+  size: Int,
+} deriving (Debug, Eq)
+
 #@ A text or file value from a multipart form.
 pub type MultipartValue =
   | MultipartText String
   | MultipartFileValue MultipartFile
 
+#@ A text or temp-file value from a streaming multipart form.
+pub type MultipartTempValue =
+  | MultipartTempText String
+  | MultipartTempFileValue MultipartTempFile
+  deriving (Debug, Eq)
+
 #@ Decoded multipart form values. Preserves insertion order and duplicates.
 pub record MultipartFormValues {
   entries: List (String, MultipartValue),
 }
+
+#@ Decoded streaming multipart values with files stored on disk.
+pub record MultipartTempFormValues {
+  entries: List (String, MultipartTempValue),
+} deriving (Debug, Eq)
 
 #@ Size policy for buffered multipart parsing.
 #@ `Nothing` means no Edda-level limit for that dimension.
@@ -362,6 +392,12 @@ pub record RequestParserOptions {
   multipart: MultipartOptions,
 }
 
+#@ Policy for writing streaming multipart files to temporary paths.
+pub record MultipartTempOptions {
+  directory: String,
+  filename_prefix: String,
+}
+
 #@ Ambient request parser configuration.
 pub effect RequestParserConfig {
   fun request_parser_options : Unit -> RequestParserOptions
@@ -370,6 +406,10 @@ pub effect RequestParserConfig {
 #@ Empty multipart form values.
 pub fun empty_multipart_form_values : MultipartFormValues
 empty_multipart_form_values = MultipartFormValues { entries: [] }
+
+#@ Empty temp-file multipart form values.
+pub fun empty_multipart_temp_form_values : MultipartTempFormValues
+empty_multipart_temp_form_values = MultipartTempFormValues { entries: [] }
 
 #@ Default multipart parsing policy.
 pub fun default_multipart_options : MultipartOptions
@@ -388,8 +428,16 @@ default_request_parser_options = RequestParserOptions {
   multipart: default_multipart_options,
 }
 
+#@ Default temp-file policy for streaming multipart uploads.
+pub fun default_multipart_temp_options : MultipartTempOptions
+default_multipart_temp_options = MultipartTempOptions {
+  directory: "/tmp",
+  filename_prefix: "edda-upload",
+}
+
 #@ Install request parser options for an app or sub-app.
-pub fun with_request_parser_options : RequestParserOptions
+pub fun with_request_parser_options :
+     RequestParserOptions
   -> (Request -> Response needs {RequestParserConfig, ..e})
   -> Request
   -> Response
@@ -399,9 +447,16 @@ with_request_parser_options options app req = app req with {
 }
 
 #@ Build multipart form values from ordered entries.
-pub fun multipart_form_values_from_entries : List (String, MultipartValue)
-  -> MultipartFormValues
+pub fun multipart_form_values_from_entries :
+  List (String, MultipartValue) -> MultipartFormValues
 multipart_form_values_from_entries entries = MultipartFormValues {
+  entries: entries,
+}
+
+#@ Build temp-file multipart form values from ordered entries.
+pub fun multipart_temp_form_values_from_entries :
+  List (String, MultipartTempValue) -> MultipartTempFormValues
+multipart_temp_form_values_from_entries entries = MultipartTempFormValues {
   entries: entries,
 }
 
@@ -409,9 +464,23 @@ multipart_form_values_from_entries entries = MultipartFormValues {
 pub fun multipart_entries : MultipartFormValues -> List (String, MultipartValue)
 multipart_entries values = values.entries
 
+#@ Return ordered temp-file multipart form entries.
+pub fun multipart_temp_entries :
+  MultipartTempFormValues -> List (String, MultipartTempValue)
+multipart_temp_entries values = values.entries
+
 #@ Return the first multipart value for `name`.
 pub fun multipart_get : String -> MultipartFormValues -> Maybe MultipartValue
 multipart_get name values = case List.find (fun (k, _) -> k
+  == name) values.entries {
+  Just (_, v) -> Just v
+  Nothing -> Nothing
+}
+
+#@ Return the first temp-file multipart value for `name`.
+pub fun multipart_temp_get :
+  String -> MultipartTempFormValues -> Maybe MultipartTempValue
+multipart_temp_get name values = case List.find (fun (k, _) -> k
   == name) values.entries {
   Just (_, v) -> Just v
   Nothing -> Nothing
@@ -424,6 +493,14 @@ multipart_get_all name values =
     if k == name then Just v else Nothing
   }) values.entries
 
+#@ Return all temp-file multipart values for `name`, preserving insertion order.
+pub fun multipart_temp_get_all :
+  String -> MultipartTempFormValues -> List MultipartTempValue
+multipart_temp_get_all name values =
+  List.filter_map (fun (k, v) -> {
+    if k == name then Just v else Nothing
+  }) values.entries
+
 #@ Return the first text multipart value for `name`.
 pub fun multipart_text : String -> MultipartFormValues -> Maybe String
 multipart_text name values = case multipart_get name values {
@@ -431,10 +508,25 @@ multipart_text name values = case multipart_get name values {
   _ -> Nothing
 }
 
+#@ Return the first text temp-file multipart value for `name`.
+pub fun multipart_temp_text : String -> MultipartTempFormValues -> Maybe String
+multipart_temp_text name values = case multipart_temp_get name values {
+  Just (MultipartTempText value) -> Just value
+  _ -> Nothing
+}
+
 #@ Return the first file multipart value for `name`.
 pub fun multipart_file : String -> MultipartFormValues -> Maybe MultipartFile
 multipart_file name values = case multipart_get name values {
   Just (MultipartFileValue value) -> Just value
+  _ -> Nothing
+}
+
+#@ Return the first temp-file multipart value for `name`.
+pub fun multipart_temp_file :
+  String -> MultipartTempFormValues -> Maybe MultipartTempFile
+multipart_temp_file name values = case multipart_temp_get name values {
+  Just (MultipartTempFileValue value) -> Just value
   _ -> Nothing
 }
 
@@ -485,7 +577,35 @@ pub type MultipartError =
   | MultipartPartHeadersNotUtf8
   | MultipartMissingName
   | MultipartTextNotUtf8 String
+  | MultipartBodyReadError Http.ParseError
+  | MultipartTempFileWriteError String String
+  | MultipartTempFileInfoError String String
+  | MultipartTempFileCleanupError String String
   deriving (Debug, Eq)
+
+#@ Local sink effect used by streaming multipart file parts.
+#@
+#@ This is intentionally narrow while Edda proves out the API shape. It can
+#@ move toward a general stdlib sink once the lifecycle and file-writing
+#@ story settle.
+pub effect MultipartSink {
+  fun write_multipart_chunk : BitString -> Result Unit MultipartError
+}
+
+@external("erlang", "Edda.Upload.bridge", "unique_path")
+fun upload_unique_path : String -> String -> Int -> String -> String
+
+@external("erlang", "Edda.Upload.bridge", "write_bytes")
+fun upload_write_bytes : String -> BitString -> Result Unit String
+
+@external("erlang", "Edda.Upload.bridge", "append_bytes")
+fun upload_append_bytes : String -> BitString -> Result Unit String
+
+@external("erlang", "Edda.Upload.bridge", "delete_file")
+fun upload_delete_file : String -> Result Unit String
+
+@external("erlang", "Edda.Upload.bridge", "file_size")
+fun upload_file_size : String -> Result Int String
 
 #@ Decode the request query string as URL-encoded form values.
 pub fun query_values : Request -> Result FormValues UrlEncodedError
@@ -496,9 +616,8 @@ query_values req = {
 }
 
 #@ Decode the request query string with explicit URL-encoded parser limits.
-pub fun query_values_with : UrlEncodedOptions
-  -> Request
-  -> Result FormValues UrlEncodedError
+pub fun query_values_with :
+  UrlEncodedOptions -> Request -> Result FormValues UrlEncodedError
 query_values_with options req = case req.query {
   Just q -> parse_urlencoded_with options q
   Nothing -> Ok empty_form_values
@@ -513,7 +632,8 @@ query_value name req = case query_values req {
 }
 
 #@ Decode and return the first query value for `name` with explicit limits.
-pub fun query_value_with : UrlEncodedOptions
+pub fun query_value_with :
+     UrlEncodedOptions
   -> String
   -> Request
   -> Result (Maybe String) UrlEncodedError
@@ -532,9 +652,8 @@ form_values req = {
 
 #@ Decode an `application/x-www-form-urlencoded` request body with explicit
 #@ URL-encoded parser limits.
-pub fun form_values_with : UrlEncodedOptions
-  -> Request
-  -> Result FormValues FormError
+pub fun form_values_with :
+  UrlEncodedOptions -> Request -> Result FormValues FormError
 form_values_with options req = case require_content_type "application/x-www-form-urlencoded" req {
   Ok _ -> case body_text req {
     Ok body -> case parse_urlencoded_with options body {
@@ -557,10 +676,8 @@ form_value name req = case form_values req {
 }
 
 #@ Decode and return the first form body value for `name` with explicit limits.
-pub fun form_value_with : UrlEncodedOptions
-  -> String
-  -> Request
-  -> Result (Maybe String) FormError
+pub fun form_value_with :
+  UrlEncodedOptions -> String -> Request -> Result (Maybe String) FormError
 form_value_with options name req = case form_values_with options req {
   Ok values -> Ok (form_get name values)
   Err e -> Err e
@@ -576,9 +693,8 @@ multipart_values req = {
 
 #@ Decode a buffered `multipart/form-data` request body with explicit size
 #@ limits.
-pub fun multipart_values_with : MultipartOptions
-  -> Request
-  -> Result MultipartFormValues MultipartError
+pub fun multipart_values_with :
+  MultipartOptions -> Request -> Result MultipartFormValues MultipartError
 multipart_values_with options req = case header "content-type" req {
   Nothing -> Err MultipartMissingContentType
   Just actual ->
@@ -602,14 +718,84 @@ multipart_values_with options req = case header "content-type" req {
 }
 
 #@ Decode and return the first multipart value for `name`.
-pub fun multipart_value : String
-  -> Request
-  -> Result (Maybe MultipartValue) MultipartError
+pub fun multipart_value :
+  String -> Request -> Result (Maybe MultipartValue) MultipartError
   needs {RequestParserConfig}
 multipart_value name req = case multipart_values req {
   Ok values -> Ok (multipart_get name values)
   Err e -> Err e
 }
+
+#@ Stream a multipart body from `BodyReader`.
+#@
+#@ Text parts are buffered with `MultipartOptions.max_text_bytes`. File parts
+#@ are streamed into the sink handler returned by `on_file`, and are never
+#@ materialized as `MultipartFile`.
+pub fun stream_multipart :
+     Request
+  -> acc
+  -> (String -> String -> acc -> Result acc MultipartError needs {..e})
+  -> (MultipartFilePart -> acc -> Result (acc, Handler MultipartSink) MultipartError needs {..e})
+  -> Result acc MultipartError
+  needs {RequestParserConfig, BodyReader, ..e}
+stream_multipart req initial on_text on_file = {
+  let options = request_parser_options! ()
+  stream_multipart_with options.multipart req initial on_text on_file
+}
+
+#@ Stream a multipart body with explicit parser limits.
+pub fun stream_multipart_with :
+     MultipartOptions
+  -> Request
+  -> acc
+  -> (String -> String -> acc -> Result acc MultipartError needs {..e})
+  -> (MultipartFilePart -> acc -> Result (acc, Handler MultipartSink) MultipartError needs {..e})
+  -> Result acc MultipartError
+  needs {BodyReader, ..e}
+stream_multipart_with options req initial on_text on_file = case header "content-type" req {
+  Nothing -> Err MultipartMissingContentType
+  Just actual ->
+    if media_type_matches "multipart/form-data" actual then {
+      case multipart_boundary actual {
+        Nothing -> Err MultipartMissingBoundary
+        Just boundary ->
+          if valid_multipart_boundary boundary then {
+            stream_multipart_body options boundary initial on_text on_file
+          }
+          else Err (MultipartInvalidBoundary boundary)
+      }
+    }
+    else Err (MultipartUnexpectedContentType actual)
+}
+
+#@ Stream multipart files to temporary paths and return text/file entries.
+#@
+#@ Files are caller-owned after this returns. Use `delete_multipart_temp_files`
+#@ when the application is done with them.
+pub fun stream_multipart_to_temp_files :
+  Request -> Result MultipartTempFormValues MultipartError
+  needs {RequestParserConfig, BodyReader}
+stream_multipart_to_temp_files req =
+  stream_multipart_to_temp_files_with default_multipart_temp_options req
+
+#@ Stream multipart files to temporary paths with explicit temp-file options.
+pub fun stream_multipart_to_temp_files_with :
+     MultipartTempOptions
+  -> Request
+  -> Result MultipartTempFormValues MultipartError
+  needs {RequestParserConfig, BodyReader}
+stream_multipart_to_temp_files_with temp_options req = {
+  case stream_multipart req empty_multipart_temp_state multipart_temp_text_part (multipart_temp_file_part temp_options) {
+    Err e -> Err e
+    Ok state -> hydrate_multipart_temp_sizes state.entries []
+  }
+}
+
+#@ Delete every temp file in a `MultipartTempFormValues`.
+pub fun delete_multipart_temp_files :
+  MultipartTempFormValues -> Result Unit MultipartError
+delete_multipart_temp_files values =
+  delete_multipart_temp_entries values.entries
 
 #@ Errors from raw request body helpers.
 pub type RequestBodyError =
@@ -897,14 +1083,16 @@ parse_plain_host value = case String.split ":" value {
 #@ Adapt an Edda app to the `Request -> Response` shape `SagaHttp.serve`
 #@ expects, installing Edda's default request parser options.
 #@ Use as: `serve config (to_handler app)`.
-pub fun to_handler : (Request -> Response needs {RequestParserConfig, ..e})
+pub fun to_handler :
+     (Request -> Response needs {RequestParserConfig, ..e})
   -> Http.Request
   -> Response
   needs {..e}
 to_handler app = to_handler_with default_request_parser_options app
 
 #@ Adapt an Edda app with explicit request parser options.
-pub fun to_handler_with : RequestParserOptions
+pub fun to_handler_with :
+     RequestParserOptions
   -> (Request -> Response needs {RequestParserConfig, ..e})
   -> Http.Request
   -> Response
@@ -915,7 +1103,8 @@ to_handler_with options app hr =
 #@ Adapt an Edda app to SagaHttp's headers-first streaming request shape.
 #@ The resulting handler receives `BodyReader`, so route handlers can call
 #@ `read_body_chunk!`, `read_body_all!`, or `discard_body!`.
-pub fun to_streaming_handler : (Request -> Response needs {RequestParserConfig, BodyReader, ..e})
+pub fun to_streaming_handler :
+     (Request -> Response needs {RequestParserConfig, BodyReader, ..e})
   -> Http.StreamingRequest
   -> Response
   needs {BodyReader, ..e}
@@ -923,7 +1112,8 @@ to_streaming_handler app =
   to_streaming_handler_with default_request_parser_options app
 
 #@ Adapt a streaming Edda app with explicit request parser options.
-pub fun to_streaming_handler_with : RequestParserOptions
+pub fun to_streaming_handler_with :
+     RequestParserOptions
   -> (Request -> Response needs {RequestParserConfig, BodyReader, ..e})
   -> Http.StreamingRequest
   -> Response
@@ -939,7 +1129,421 @@ valid_multipart_boundary boundary = boundary != ""
   && not (String.contains "\r" boundary)
   && not (String.contains "\n" boundary)
 
-fun parse_multipart_body : MultipartOptions
+record MultipartStreamState {
+  buffer: List Int,
+  done: Bool,
+  total_bytes: Int,
+}
+
+record MultipartTempState {
+  entries: List (String, MultipartTempValue),
+  next_index: Int,
+}
+
+fun empty_multipart_stream_state : MultipartStreamState
+empty_multipart_stream_state = MultipartStreamState {
+  buffer: [],
+  done: False,
+  total_bytes: 0,
+}
+
+fun empty_multipart_temp_state : MultipartTempState
+empty_multipart_temp_state = MultipartTempState { entries: [], next_index: 0 }
+
+fun multipart_temp_text_part :
+     String
+  -> String
+  -> MultipartTempState
+  -> Result MultipartTempState MultipartError
+multipart_temp_text_part name value state =
+  Ok (MultipartTempState {
+    entries: state.entries <> [(name, MultipartTempText value)],
+    next_index: state.next_index,
+  })
+
+fun multipart_temp_file_part :
+     MultipartTempOptions
+  -> MultipartFilePart
+  -> MultipartTempState
+  -> Result (MultipartTempState, Handler MultipartSink) MultipartError
+multipart_temp_file_part temp_options part state = {
+  let safe = sanitize_filename part.filename
+  let basename = case safe {
+    Just value -> value
+    Nothing -> "upload"
+  }
+  let path =
+    upload_unique_path temp_options.directory temp_options.filename_prefix state.next_index basename
+  case upload_write_bytes path <<>> {
+    Err reason -> Err (MultipartTempFileWriteError path reason)
+    Ok _ -> {
+      let file = MultipartTempFile {
+        name: part.name,
+        filename: part.filename,
+        safe_filename: safe,
+        content_type: part.content_type,
+        headers: part.headers,
+        path: path,
+        size: 0,
+      }
+      Ok (
+        MultipartTempState {
+          entries: state.entries <> [(part.name, MultipartTempFileValue file)],
+          next_index: state.next_index + 1,
+        },
+        multipart_temp_file_sink path,
+      )
+    }
+  }
+}
+
+fun multipart_temp_file_sink : String -> Handler MultipartSink
+multipart_temp_file_sink path = handler for MultipartSink {
+  write_multipart_chunk chunk = case upload_append_bytes path chunk {
+    Ok _ -> resume Ok ()
+    Err reason -> resume Err (MultipartTempFileWriteError path reason)
+  }
+}
+
+fun hydrate_multipart_temp_sizes :
+     List (String, MultipartTempValue)
+  -> List (String, MultipartTempValue)
+  -> Result MultipartTempFormValues MultipartError
+hydrate_multipart_temp_sizes entries acc = case entries {
+  [] -> Ok (MultipartTempFormValues { entries: List.reverse acc })
+  (name, MultipartTempText value) :: rest ->
+    hydrate_multipart_temp_sizes rest ((name, MultipartTempText value) :: acc)
+  (name, MultipartTempFileValue file) :: rest -> case upload_file_size file.path {
+    Ok size ->
+      hydrate_multipart_temp_sizes rest ((
+        name,
+        MultipartTempFileValue (MultipartTempFile {
+          name: file.name,
+          filename: file.filename,
+          safe_filename: file.safe_filename,
+          content_type: file.content_type,
+          headers: file.headers,
+          path: file.path,
+          size: size,
+        }),
+      ) :: acc)
+    Err reason -> Err (MultipartTempFileInfoError file.path reason)
+  }
+}
+
+fun delete_multipart_temp_entries :
+  List (String, MultipartTempValue) -> Result Unit MultipartError
+delete_multipart_temp_entries entries = case entries {
+  [] -> Ok ()
+  (_, MultipartTempText _) :: rest -> delete_multipart_temp_entries rest
+  (_, MultipartTempFileValue file) :: rest -> case upload_delete_file file.path {
+    Ok _ -> delete_multipart_temp_entries rest
+    Err reason -> Err (MultipartTempFileCleanupError file.path reason)
+  }
+}
+
+fun stream_multipart_body :
+     MultipartOptions
+  -> String
+  -> acc
+  -> (String -> String -> acc -> Result acc MultipartError needs {..e})
+  -> (MultipartFilePart -> acc -> Result (acc, Handler MultipartSink) MultipartError needs {..e})
+  -> Result acc MultipartError
+  needs {BodyReader, ..e}
+stream_multipart_body options boundary initial on_text on_file = {
+  let start = BitString.to_list (BitString.from_string ("--" <> boundary))
+  case expect_multipart_prefix options start empty_multipart_stream_state {
+    Err e -> Err e
+    Ok state ->
+      stream_multipart_parts options boundary state initial 0 on_text on_file
+  }
+}
+
+fun stream_multipart_parts :
+     MultipartOptions
+  -> String
+  -> MultipartStreamState
+  -> acc
+  -> Int
+  -> (String -> String -> acc -> Result acc MultipartError needs {..e})
+  -> (MultipartFilePart -> acc -> Result (acc, Handler MultipartSink) MultipartError needs {..e})
+  -> Result acc MultipartError
+  needs {BodyReader, ..e}
+stream_multipart_parts options boundary state acc count on_text on_file =
+  if list_starts_with [45, 45] state.buffer then Ok acc
+  else if list_starts_with [13, 10] state.buffer then {
+    case check_limit options.max_part_count (count + 1) {
+      Err (limit, actual) -> Err (MultipartPartCountTooLarge limit actual)
+      Ok _ -> {
+        let state = { state | buffer: List.drop 2 state.buffer }
+        case stream_multipart_part options boundary state acc on_text on_file {
+          Err e -> Err e
+          Ok (next_state, next_acc) ->
+            stream_multipart_parts options boundary next_state next_acc (count
+              + 1) on_text on_file
+        }
+      }
+    }
+  }
+  else if state.done then Err (MultipartMalformed "expected part boundary")
+  else case read_multipart_more options state {
+    Err e -> Err e
+    Ok more ->
+      stream_multipart_parts options boundary more acc count on_text on_file
+  }
+
+fun stream_multipart_part :
+     MultipartOptions
+  -> String
+  -> MultipartStreamState
+  -> acc
+  -> (String -> String -> acc -> Result acc MultipartError needs {..e})
+  -> (MultipartFilePart -> acc -> Result (acc, Handler MultipartSink) MultipartError needs {..e})
+  -> Result (MultipartStreamState, acc) MultipartError
+  needs {BodyReader, ..e}
+stream_multipart_part options boundary state acc on_text on_file = {
+  let header_separator = [13, 10, 13, 10]
+  case read_until_multipart_sequence options header_separator state {
+    Err e -> Err e
+    Ok (header_bytes, after_headers) -> case BitString.to_string (BitString.from_list header_bytes) {
+      Err _ -> Err MultipartPartHeadersNotUtf8
+      Ok header_text -> {
+        let headers = parse_part_headers header_text
+        case multipart_part_name headers {
+          Err e -> Err e
+          Ok name -> {
+            let delimiter =
+              BitString.to_list (BitString.from_string ("\r\n--" <> boundary))
+            case multipart_part_file name headers {
+              Just file -> case on_file file acc {
+                Err e -> Err e
+                Ok (next_acc, sink) -> case stream_multipart_file_body options name delimiter after_headers 0 with sink {
+                  Err e -> Err e
+                  Ok next_state -> Ok (next_state, next_acc)
+                }
+              }
+              Nothing -> case stream_multipart_text_body options name delimiter after_headers [] 0 {
+                Err e -> Err e
+                Ok (text, next_state) -> case on_text name text acc {
+                  Err e -> Err e
+                  Ok next_acc -> Ok (next_state, next_acc)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fun multipart_part_name : List (String, String) -> Result String MultipartError
+multipart_part_name headers = case header_value "content-disposition" headers {
+  Just disposition -> case header_param "name" disposition {
+    Just name -> Ok name
+    Nothing -> Err MultipartMissingName
+  }
+  Nothing -> Err MultipartMissingName
+}
+
+fun multipart_part_file :
+  String -> List (String, String) -> Maybe MultipartFilePart
+multipart_part_file name headers = case header_value "content-disposition" headers {
+  Just disposition -> case multipart_filename disposition {
+    Just filename ->
+      Just (MultipartFilePart {
+        name: name,
+        filename: filename,
+        content_type: header_value "content-type" headers,
+        headers: headers,
+      })
+    Nothing -> Nothing
+  }
+  Nothing -> Nothing
+}
+
+fun read_until_multipart_sequence :
+     MultipartOptions
+  -> List Int
+  -> MultipartStreamState
+  -> Result (List Int, MultipartStreamState) MultipartError
+  needs {BodyReader}
+read_until_multipart_sequence options sequence state = case split_bytes sequence state.buffer {
+  Just (before, remaining) -> Ok (before, { state | buffer: remaining })
+  Nothing ->
+    if state.done then Err (MultipartMalformed "missing multipart delimiter")
+    else if List.length state.buffer > max_multipart_lookahead options then {
+      Err (MultipartPartTooLarge (max_multipart_lookahead options) (List.length state.buffer))
+    }
+    else case read_multipart_more options state {
+      Err e -> Err e
+      Ok more -> read_until_multipart_sequence options sequence more
+    }
+}
+
+fun stream_multipart_text_body :
+     MultipartOptions
+  -> String
+  -> List Int
+  -> MultipartStreamState
+  -> List Int
+  -> Int
+  -> Result (String, MultipartStreamState) MultipartError
+  needs {BodyReader}
+stream_multipart_text_body options name delimiter state acc size = case split_bytes delimiter state.buffer {
+  Just (before, remaining) -> {
+    let next_size = size + List.length before
+    case check_limit options.max_text_bytes next_size {
+      Err (limit, actual) -> Err (MultipartTextTooLarge name limit actual)
+      Ok _ -> case BitString.to_string (BitString.from_list (acc <> before)) {
+        Ok value -> Ok (value, { state | buffer: remaining })
+        Err _ -> Err (MultipartTextNotUtf8 name)
+      }
+    }
+  }
+  Nothing ->
+    if state.done then Err (MultipartMalformed "missing closing boundary")
+    else {
+      let keep = List.length delimiter - 1
+      let available = List.length state.buffer
+      if available > keep then {
+        let flush_count = available - keep
+        let flushed = List.take flush_count state.buffer
+        let rest = List.drop flush_count state.buffer
+        let next_size = size + List.length flushed
+        case check_limit options.max_text_bytes next_size {
+          Err (limit, actual) -> Err (MultipartTextTooLarge name limit actual)
+          Ok _ -> case read_multipart_more options ({ state | buffer: rest }) {
+            Err e -> Err e
+            Ok more ->
+              stream_multipart_text_body options name delimiter more (acc
+                <> flushed) next_size
+          }
+        }
+      }
+      else case read_multipart_more options state {
+        Err e -> Err e
+        Ok more ->
+          stream_multipart_text_body options name delimiter more acc size
+      }
+    }
+}
+
+fun stream_multipart_file_body :
+     MultipartOptions
+  -> String
+  -> List Int
+  -> MultipartStreamState
+  -> Int
+  -> Result MultipartStreamState MultipartError
+  needs {MultipartSink, BodyReader}
+stream_multipart_file_body options name delimiter state size = case split_bytes delimiter state.buffer {
+  Just (before, remaining) -> {
+    let next_size = size + List.length before
+    case check_multipart_file_limits options name next_size {
+      Err e -> Err e
+      Ok _ -> case write_multipart_bytes before {
+        Err e -> Err e
+        Ok _ -> Ok ({ state | buffer: remaining })
+      }
+    }
+  }
+  Nothing ->
+    if state.done then Err (MultipartMalformed "missing closing boundary")
+    else {
+      let keep = List.length delimiter - 1
+      let available = List.length state.buffer
+      if available > keep then {
+        let flush_count = available - keep
+        let flushed = List.take flush_count state.buffer
+        let rest = List.drop flush_count state.buffer
+        let next_size = size + List.length flushed
+        case check_multipart_file_limits options name next_size {
+          Err e -> Err e
+          Ok _ -> case write_multipart_bytes flushed {
+            Err e -> Err e
+            Ok _ -> case read_multipart_more options ({ state |
+              buffer: rest,
+            }) {
+              Err e -> Err e
+              Ok more ->
+                stream_multipart_file_body options name delimiter more next_size
+            }
+          }
+        }
+      }
+      else case read_multipart_more options state {
+        Err e -> Err e
+        Ok more -> stream_multipart_file_body options name delimiter more size
+      }
+    }
+}
+
+fun write_multipart_bytes : List Int -> Result Unit MultipartError
+  needs {MultipartSink}
+write_multipart_bytes bytes =
+  if bytes == [] then Ok ()
+  else write_multipart_chunk! (BitString.from_list bytes)
+
+fun check_multipart_file_limits :
+  MultipartOptions -> String -> Int -> Result Unit MultipartError
+check_multipart_file_limits options name size = case check_limit options.max_file_bytes size {
+  Err (limit, actual) -> Err (MultipartFileTooLarge name limit actual)
+  Ok _ -> case check_limit options.max_part_bytes size {
+    Err (limit, actual) -> Err (MultipartPartTooLarge limit actual)
+    Ok _ -> Ok ()
+  }
+}
+
+fun max_multipart_lookahead : MultipartOptions -> Int
+max_multipart_lookahead options = case options.max_part_bytes {
+  Just max -> max
+  Nothing -> 1048576
+}
+
+fun expect_multipart_prefix :
+     MultipartOptions
+  -> List Int
+  -> MultipartStreamState
+  -> Result MultipartStreamState MultipartError
+  needs {BodyReader}
+expect_multipart_prefix options prefix state =
+  if List.length state.buffer < List.length prefix && not state.done then {
+    case read_multipart_more options state {
+      Err e -> Err e
+      Ok more -> expect_multipart_prefix options prefix more
+    }
+  }
+  else if list_starts_with prefix state.buffer then {
+    Ok ({ state | buffer: List.drop (List.length prefix) state.buffer })
+  }
+  else Err (MultipartMalformed "missing opening boundary")
+
+fun read_multipart_more :
+     MultipartOptions
+  -> MultipartStreamState
+  -> Result MultipartStreamState MultipartError
+  needs {BodyReader}
+read_multipart_more options state = case read_body_chunk! () {
+  Err e -> Err (MultipartBodyReadError e)
+  Ok Nothing -> Ok ({ state | done: True })
+  Ok (Just chunk) -> {
+    let bytes = BitString.to_list chunk
+    let next_total = state.total_bytes + List.length bytes
+    case check_limit options.max_total_bytes next_total {
+      Err (limit, actual) -> Err (MultipartTotalTooLarge limit actual)
+      Ok _ ->
+        Ok (MultipartStreamState {
+          buffer: state.buffer <> bytes,
+          done: False,
+          total_bytes: next_total,
+        })
+    }
+  }
+}
+
+fun parse_multipart_body :
+     MultipartOptions
   -> String
   -> BitString
   -> Result MultipartFormValues MultipartError
@@ -950,7 +1554,8 @@ parse_multipart_body options boundary body = {
   else Err (MultipartMalformed "missing opening boundary")
 }
 
-fun parse_multipart_parts : MultipartOptions
+fun parse_multipart_parts :
+     MultipartOptions
   -> String
   -> List Int
   -> List (String, MultipartValue)
@@ -982,9 +1587,8 @@ parse_multipart_parts options boundary bytes acc count =
   }
   else Err (MultipartMalformed "expected part boundary")
 
-fun parse_multipart_part : MultipartOptions
-  -> List Int
-  -> Result (String, MultipartValue) MultipartError
+fun parse_multipart_part :
+  MultipartOptions -> List Int -> Result (String, MultipartValue) MultipartError
 parse_multipart_part options bytes = case split_bytes [13, 10, 13, 10] bytes {
   Just (header_bytes, body_bytes) -> case BitString.to_string (BitString.from_list header_bytes) {
     Ok header_text -> {
@@ -1140,10 +1744,8 @@ quality_fraction fraction =
     Nothing -> Nothing
   }
 
-fun preferred_content_type_loop : List AcceptRange
-  -> List String
-  -> Maybe AcceptCandidate
-  -> Maybe String
+fun preferred_content_type_loop :
+  List AcceptRange -> List String -> Maybe AcceptCandidate -> Maybe String
 preferred_content_type_loop ranges offered best = case offered {
   [] -> case best {
     Just candidate -> Just candidate.content_type
@@ -1163,10 +1765,8 @@ preferred_content_type_loop ranges offered best = case offered {
   }
 }
 
-fun preferred_content_encoding_loop : List EncodingRange
-  -> List String
-  -> Maybe EncodingCandidate
-  -> Maybe String
+fun preferred_content_encoding_loop :
+  List EncodingRange -> List String -> Maybe EncodingCandidate -> Maybe String
 preferred_content_encoding_loop ranges offered best = case offered {
   [] -> case best {
     Just candidate -> Just candidate.encoding
@@ -1186,10 +1786,8 @@ preferred_content_encoding_loop ranges offered best = case offered {
   }
 }
 
-fun preferred_language_loop : List LanguageRange
-  -> List String
-  -> Maybe LanguageCandidate
-  -> Maybe String
+fun preferred_language_loop :
+  List LanguageRange -> List String -> Maybe LanguageCandidate -> Maybe String
 preferred_language_loop ranges offered best = case offered {
   [] -> case best {
     Just candidate -> Just candidate.language
@@ -1217,10 +1815,8 @@ best_accept_candidate ranges content_type = case best_accept_candidate_loop rang
   Nothing -> Nothing
 }
 
-fun best_accept_candidate_loop : List AcceptRange
-  -> String
-  -> Maybe AcceptCandidate
-  -> Maybe AcceptCandidate
+fun best_accept_candidate_loop :
+  List AcceptRange -> String -> Maybe AcceptCandidate -> Maybe AcceptCandidate
 best_accept_candidate_loop ranges content_type best = case ranges {
   [] -> best
   range :: rest -> {
@@ -1249,9 +1845,8 @@ accept_candidate_better candidate current = candidate.quality > current.quality
   || candidate.quality == current.quality
     && candidate.specificity > current.specificity
 
-fun best_encoding_candidate : List EncodingRange
-  -> String
-  -> Maybe EncodingCandidate
+fun best_encoding_candidate :
+  List EncodingRange -> String -> Maybe EncodingCandidate
 best_encoding_candidate ranges encoding = {
   let normalized = String.to_lower encoding
   let explicit = best_encoding_candidate_loop ranges normalized Nothing
@@ -1267,7 +1862,8 @@ best_encoding_candidate ranges encoding = {
   }
 }
 
-fun best_encoding_candidate_loop : List EncodingRange
+fun best_encoding_candidate_loop :
+     List EncodingRange
   -> String
   -> Maybe EncodingCandidate
   -> Maybe EncodingCandidate
@@ -1294,9 +1890,8 @@ best_encoding_candidate_loop ranges encoding best = case ranges {
   }
 }
 
-fun best_language_candidate : List LanguageRange
-  -> String
-  -> Maybe LanguageCandidate
+fun best_language_candidate :
+  List LanguageRange -> String -> Maybe LanguageCandidate
 best_language_candidate ranges language = case best_language_candidate_loop ranges language Nothing {
   Just candidate ->
     if candidate.quality > 0 then Just candidate
@@ -1304,7 +1899,8 @@ best_language_candidate ranges language = case best_language_candidate_loop rang
   Nothing -> Nothing
 }
 
-fun best_language_candidate_loop : List LanguageRange
+fun best_language_candidate_loop :
+     List LanguageRange
   -> String
   -> Maybe LanguageCandidate
   -> Maybe LanguageCandidate
@@ -1331,9 +1927,8 @@ best_language_candidate_loop ranges language best = case ranges {
   }
 }
 
-fun implicit_identity_candidate : String
-  -> List EncodingRange
-  -> Maybe EncodingCandidate
+fun implicit_identity_candidate :
+  String -> List EncodingRange -> Maybe EncodingCandidate
 implicit_identity_candidate encoding ranges =
   if encoding == "identity"
     && implicit_identity_quality ranges
@@ -1372,17 +1967,15 @@ more_specific_accept_candidate candidate current = candidate.specificity
   || candidate.specificity == current.specificity
     && candidate.quality > current.quality
 
-fun more_specific_encoding_candidate : EncodingCandidate
-  -> EncodingCandidate
-  -> Bool
+fun more_specific_encoding_candidate :
+  EncodingCandidate -> EncodingCandidate -> Bool
 more_specific_encoding_candidate candidate current = candidate.specificity
   > current.specificity
   || candidate.specificity == current.specificity
     && candidate.quality > current.quality
 
-fun more_specific_language_candidate : LanguageCandidate
-  -> LanguageCandidate
-  -> Bool
+fun more_specific_language_candidate :
+  LanguageCandidate -> LanguageCandidate -> Bool
 more_specific_language_candidate candidate current = candidate.specificity
   > current.specificity
   || candidate.specificity == current.specificity
@@ -1492,7 +2085,8 @@ fun split_header_list : String -> List String
 split_header_list value =
   List.map bytes_to_string (split_quoted_bytes 44 (BitString.to_list (BitString.from_string value)) [] [] False False)
 
-fun split_quoted_bytes : Int
+fun split_quoted_bytes :
+     Int
   -> List Int
   -> List Int
   -> List (List Int)
@@ -1509,7 +2103,8 @@ split_quoted_bytes separator bytes current acc in_quotes escaped = case bytes {
     else split_quoted_non_separator separator b rest current acc in_quotes escaped
 }
 
-fun split_quoted_non_separator : Int
+fun split_quoted_non_separator :
+     Int
   -> Int
   -> List Int
   -> List Int
@@ -1556,10 +2151,8 @@ bytes_to_string bytes =
 fun split_bytes : List Int -> List Int -> Maybe (List Int, List Int)
 split_bytes needle haystack = split_bytes_loop needle haystack []
 
-fun split_bytes_loop : List Int
-  -> List Int
-  -> List Int
-  -> Maybe (List Int, List Int)
+fun split_bytes_loop :
+  List Int -> List Int -> List Int -> Maybe (List Int, List Int)
 split_bytes_loop needle haystack acc =
   if list_starts_with needle haystack then Just (
     List.reverse acc,
@@ -1604,9 +2197,8 @@ parse_query_pair part =
     Just (name, value)
   }
 
-fun parse_urlencoded_with : UrlEncodedOptions
-  -> String
-  -> Result FormValues UrlEncodedError
+fun parse_urlencoded_with :
+  UrlEncodedOptions -> String -> Result FormValues UrlEncodedError
 parse_urlencoded_with options input = case check_limit options.max_total_bytes (string_byte_size input) {
   Ok _ -> case decode_urlencoded_pairs (String.split "&" input) [] {
     Ok entries -> {
@@ -1621,17 +2213,15 @@ parse_urlencoded_with options input = case check_limit options.max_total_bytes (
   Err (limit, actual) -> Err (UrlEncodedTotalTooLarge limit actual)
 }
 
-fun validate_urlencoded_entries : UrlEncodedOptions
-  -> List (String, String)
-  -> Result Unit UrlEncodedError
+fun validate_urlencoded_entries :
+  UrlEncodedOptions -> List (String, String) -> Result Unit UrlEncodedError
 validate_urlencoded_entries options entries = case check_limit options.max_field_count (List.length entries) {
   Ok _ -> validate_urlencoded_fields options entries
   Err (limit, actual) -> Err (UrlEncodedFieldCountTooLarge limit actual)
 }
 
-fun validate_urlencoded_fields : UrlEncodedOptions
-  -> List (String, String)
-  -> Result Unit UrlEncodedError
+fun validate_urlencoded_fields :
+  UrlEncodedOptions -> List (String, String) -> Result Unit UrlEncodedError
 validate_urlencoded_fields options entries = case entries {
   [] -> Ok ()
   (name, value) :: rest -> case check_limit options.max_field_name_bytes (string_byte_size name) {
@@ -1647,7 +2237,8 @@ validate_urlencoded_fields options entries = case entries {
 fun string_byte_size : String -> Int
 string_byte_size value = BitString.size (BitString.from_string value)
 
-fun decode_urlencoded_pairs : List String
+fun decode_urlencoded_pairs :
+     List String
   -> List (String, String)
   -> Result (List (String, String)) UrlEncodedError
 decode_urlencoded_pairs parts acc = case parts {
@@ -1674,11 +2265,8 @@ url_decode_component value = case decode_percent_bytes True value (BitString.to_
   Err e -> Err e
 }
 
-fun decode_percent_bytes : Bool
-  -> String
-  -> List Int
-  -> List Int
-  -> Result (List Int) UrlEncodedError
+fun decode_percent_bytes :
+  Bool -> String -> List Int -> List Int -> Result (List Int) UrlEncodedError
 decode_percent_bytes plus_as_space original bytes acc = case bytes {
   [] -> Ok acc
   43 :: rest ->

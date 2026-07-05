@@ -5,41 +5,84 @@
 #@ is usually an ordinary wrapper function or an effect handler.
 module Edda.Middleware
 
+import Std.BitString
 import Std.Process (catch_panic)
-import Edda.Request (Request)
-import SagaHttp.Http (Response, text)
+import Std.String
+import Edda.Request (Request, preferred_content_encoding)
+import Edda.Response (vary)
+import SagaHttp.Http as Http (Response, ResponseBody, Chunked, text)
+
+opaque type GzipStream = GzipStream
+
+@external("erlang", "Edda.Compression.bridge", "gzip")
+fun gzip_bytes : BitString -> BitString
+
+@external("erlang", "Edda.Compression.bridge", "gzip_open")
+fun gzip_open : Unit -> GzipStream
+
+@external("erlang", "Edda.Compression.bridge", "gzip_chunk")
+fun gzip_chunk : GzipStream -> BitString -> BitString
+
+@external("erlang", "Edda.Compression.bridge", "gzip_finish")
+fun gzip_finish : GzipStream -> BitString
 
 #@ Transform the request before passing it to a handler.
-pub fun use_request : (Request -> Request)
+pub fun use_request :
+     (Request -> Request)
   -> (Request -> Response needs {..e})
   -> Request
   -> Response
   needs {..e}
-use_request f inner req =
-  inner (f req)
+use_request f inner req = inner (f req)
 
 #@ Transform the response produced by a handler.
-pub fun use_response : (Response -> Response)
+pub fun use_response :
+     (Response -> Response)
   -> (Request -> Response needs {..e})
   -> Request
   -> Response
   needs {..e}
-use_response f inner req =
-  f (inner req)
+use_response f inner req = f (inner req)
+
+#@ Options for response compression middleware.
+pub record CompressionOptions {
+  min_size: Int,
+}
+
+#@ Default compression policy.
+#@
+#@ Buffered responses smaller than 1024 bytes are left alone. Streamed
+#@ responses do not have a known size up front, so eligible streams are
+#@ compressed whenever the client accepts gzip.
+pub fun default_compression_options : CompressionOptions
+default_compression_options = CompressionOptions { min_size: 1024 }
+
+#@ Compress eligible responses with gzip when the request accepts it.
+pub fun use_compression :
+  (Request -> Response needs {..e}) -> Request -> Response
+  needs {..e}
+use_compression inner = use_compression_with default_compression_options inner
+
+#@ Compress eligible responses with explicit compression options.
+pub fun use_compression_with :
+  CompressionOptions -> (Request -> Response needs {..e}) -> Request -> Response
+  needs {..e}
+use_compression_with options inner req =
+  compression_response options req (inner req)
 
 #@ Default panic response for `use_panic_recovery`.
 #@
 #@ This includes the panic message, which is useful during development. Apps
 #@ can pass their own recovery function to hide details in production.
 pub fun default_panic_response : String -> Response
-default_panic_response message =
-  text 500 $"internal error: {message}"
+default_panic_response message = text 500 $"internal error: {message}"
 
 #@ Catch panics from the inner handler and turn them into responses.
 #@
 #@ This is opt-in. Place timing/logging wrappers outside this one if they
 #@ should observe recovered 500 responses.
-pub fun use_panic_recovery : (String -> Response)
+pub fun use_panic_recovery :
+     (String -> Response)
   -> (Request -> Response needs {..e})
   -> Request
   -> Response
@@ -47,4 +90,95 @@ pub fun use_panic_recovery : (String -> Response)
 use_panic_recovery recover inner req = case catch_panic (fun () -> inner req) {
   Ok resp -> resp
   Err message -> recover message
+}
+
+fun compression_response : CompressionOptions -> Request -> Response -> Response
+compression_response options req resp =
+  if compression_candidate resp then {
+    let varied = vary "Accept-Encoding" resp
+    case preferred_content_encoding ["gzip"] req {
+      Just "gzip" -> gzip_response options varied
+      _ -> varied
+    }
+  }
+  else resp
+
+fun compression_candidate : Response -> Bool
+compression_candidate resp = resp.status == 200
+  && not (has_header "content-encoding" resp.headers)
+  && compressible_response_type resp
+
+fun gzip_response : CompressionOptions -> Response -> Response
+gzip_response options resp = case resp.body {
+  Http.Buffered body -> {
+    let bytes = BitString.from_string body
+    if BitString.size bytes < options.min_size then resp
+    else gzip_buffered_response resp bytes
+  }
+  Http.BufferedBytes body ->
+    if BitString.size body < options.min_size then resp
+    else gzip_buffered_response resp body
+  Http.Streamed producer ->
+    with_gzip_headers ({ resp |
+      body: Http.Streamed (fun () -> {
+        let stream = gzip_open ()
+        let gzip = gzip_chunked stream
+        producer () with gzip
+      }),
+    })
+}
+
+fun gzip_buffered_response : Response -> BitString -> Response
+gzip_buffered_response resp body =
+  with_gzip_headers ({ resp | body: Http.BufferedBytes (gzip_bytes body) })
+
+fun with_gzip_headers : Response -> Response
+with_gzip_headers resp = {
+  let no_length = Http.remove_header "Content-Length" resp.headers
+  let no_etag = Http.remove_header "ETag" no_length
+  { resp | headers: Http.replace_header "Content-Encoding" "gzip" no_etag }
+}
+
+fun gzip_chunked : GzipStream -> Handler Chunked needs {Chunked}
+gzip_chunked stream = handler for Chunked needs {Chunked} {
+  write_chunk chunk = {
+    let compressed = gzip_chunk stream chunk
+    if BitString.size compressed > 0 then write_chunk! compressed
+    else ()
+    resume ()
+  }
+  return _ = {
+    let final = gzip_finish stream
+    if BitString.size final > 0 then write_chunk! final
+    else ()
+  }
+}
+
+fun compressible_response_type : Response -> Bool
+compressible_response_type resp = case Http.find_header "content-type" resp.headers {
+  Nothing -> False
+  Just value -> compressible_content_type value
+}
+
+fun compressible_content_type : String -> Bool
+compressible_content_type content_type = {
+  let value = String.to_lower (first_header_part content_type)
+  String.starts_with "text/" value
+    || value == "application/json"
+    || value == "application/xml"
+    || value == "application/javascript"
+    || value == "application/x-javascript"
+    || value == "image/svg+xml"
+}
+
+fun first_header_part : String -> String
+first_header_part value = case String.split ";" value {
+  part :: _ -> String.trim part
+  [] -> ""
+}
+
+fun has_header : String -> List (String, String) -> Bool
+has_header name headers = case Http.find_header name headers {
+  Just _ -> True
+  Nothing -> False
 }

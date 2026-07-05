@@ -33,9 +33,20 @@ import Edda (
   choose,
   route,
   static_dir,
+  static_dir_streaming,
   RequestParserConfig,
   BodyReader,
+  MultipartMalformed,
+  MultipartSink,
+  MultipartFilePart,
   streaming_body_text,
+  stream_multipart,
+  stream_multipart_to_temp_files_with,
+  delete_multipart_temp_files,
+  multipart_temp_text,
+  multipart_temp_file,
+  MultipartTempOptions,
+  MultipartTempFile,
   create_app,
   use_routes,
   use_port,
@@ -71,6 +82,7 @@ home _ = text 200 "edda e2e test app"
 fun router : Request -> Response needs {RequestParserConfig}
 router req = choose [
   static_dir "/static" "src/static",
+  static_dir_streaming "/stream-docs" "docs",
   mount "/timing" Timing.app,
   mount "/secret" Auth.app,
   mount "/errors" Errors.app,
@@ -137,13 +149,68 @@ streaming_upload _ = case streaming_body_text () {
   Err _ -> text 400 "body error"
 }
 
-fun streaming_router : Request -> Response needs {RequestParserConfig, BodyReader}
-streaming_router req = choose [
-  route POST "/upload" streaming_upload,
-] req
+handler streaming_multipart_sink for MultipartSink {
+  write_multipart_chunk chunk = case BitString.to_string chunk {
+    Ok "file bytes" -> resume Ok ()
+    _ ->
+      resume Err (MultipartMalformed "unexpected streaming multipart file bytes")
+  }
+}
 
-fun with_streaming_server : (String -> Unit needs {Test}) -> Unit
-  needs {Test}
+fun multipart_part_entry : MultipartFilePart -> String
+multipart_part_entry part =
+  $"file:{part.name}:{part.filename}:{debug part.content_type}"
+
+fun streaming_multipart_upload : Request -> Response
+  needs {RequestParserConfig, BodyReader}
+streaming_multipart_upload req = {
+  let on_text = fun name value acc -> Ok (acc <> [$"text:{name}={value}"])
+  let on_file =
+    fun part acc ->
+      Ok (acc <> [multipart_part_entry part], streaming_multipart_sink)
+  case stream_multipart req [] on_text on_file {
+    Ok entries -> text 200 (String.join "\n" entries)
+    Err e -> text 400 $"multipart error: {debug e}"
+  }
+}
+
+fun temp_upload_body : String -> MultipartTempFile -> String
+temp_upload_body caption upload =
+  $"caption={caption}\nfilename={upload.filename}\nsize={upload.size}"
+
+fun streaming_multipart_temp_upload : Request -> Response
+  needs {RequestParserConfig, BodyReader}
+streaming_multipart_temp_upload req = {
+  let temp_options = MultipartTempOptions {
+    directory: "/tmp",
+    filename_prefix: "edda-e2e-upload",
+  }
+  case stream_multipart_to_temp_files_with temp_options req {
+    Err e -> text 400 $"multipart temp error: {debug e}"
+    Ok values -> {
+      let caption = multipart_temp_text "caption" values
+      let file = multipart_temp_file "upload" values
+      let cleanup = delete_multipart_temp_files values
+      case (caption, file, cleanup) {
+        (Just caption_text, Just upload, Ok _) ->
+          text 200 (temp_upload_body caption_text upload)
+        (_, _, Err e) -> text 500 $"cleanup error: {debug e}"
+        _ -> text 400 "missing multipart temp values"
+      }
+    }
+  }
+}
+
+fun streaming_router : Request -> Response
+  needs {RequestParserConfig, BodyReader}
+streaming_router req =
+  choose [
+    route POST "/upload" streaming_upload,
+    route POST "/multipart" streaming_multipart_upload,
+    route POST "/multipart-temp" streaming_multipart_temp_upload,
+  ] req
+
+fun with_streaming_server : (String -> Unit needs {Test}) -> Unit needs {Test}
 with_streaming_server run = {
   let app =
     create_app
@@ -152,7 +219,8 @@ with_streaming_server run = {
   case start_streaming app streaming_router {
     Err e -> panic ("E2E streaming server failed to start: " <> e)
     Ok running -> {
-      let result = catch_panic (fun () -> run $"http://127.0.0.1:{streaming_test_port}")
+      let result =
+        catch_panic (fun () -> run $"http://127.0.0.1:{streaming_test_port}")
       assert_eq (shutdown running 1000) Drained
       case result {
         Ok _ -> ()
@@ -163,8 +231,7 @@ with_streaming_server run = {
 }
 
 fun assert_contains : String -> String -> Unit needs {Test}
-assert_contains needle haystack =
-  assert_true (String.contains needle haystack)
+assert_contains needle haystack = assert_true (String.contains needle haystack)
 
 fun fetch_or_fail : Fetch.FetchSpec -> Fetch.Response needs {Fetch.Fetch}
 fetch_or_fail spec = case Fetch.send spec {
@@ -227,8 +294,7 @@ tests () = {
     }))
 
     test "round-trips a signed session cookie" (fun () -> with_server (fun url -> {
-      let login =
-        post_form (url <> "/session/login") "username=dylan"
+      let login = post_form (url <> "/session/login") "username=dylan"
       assert_eq login.status 303
       assert_eq (Fetch.header "location" login) (Just "/session")
 
@@ -266,6 +332,35 @@ tests () = {
       assert_false (response.body == <<>>)
     }))
 
+    test "streams static files over HTTP" (fun () -> with_server (fun _ -> {
+      case raw_request "/stream-docs/guide.json" {
+        Err e -> panic ("raw static stream request failed: " <> e)
+        Ok response -> {
+          assert_contains "HTTP/1.1 200 OK" response
+          assert_contains "Content-Type: application/json" response
+          assert_contains "Transfer-Encoding: chunked" response
+          assert_false (String.contains "Content-Length:" response)
+          assert_contains "\"slug\": \"routing\"" response
+          assert_contains "0\r\n\r\n" response
+        }
+      }
+    }))
+
+    test "streams static byte ranges over HTTP" (fun () -> with_server (fun _ -> {
+      let raw =
+        "GET /stream-docs/guide.json HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n"
+      case raw_request_to test_port raw {
+        Err e -> panic ("raw static range request failed: " <> e)
+        Ok response -> {
+          assert_contains "HTTP/1.1 206 Partial Content" response
+          assert_contains "Content-Range: bytes 0-3/" response
+          assert_contains "Transfer-Encoding: chunked" response
+          assert_false (String.contains "Content-Length:" response)
+          assert_contains "4\r\n{\n  \r\n" response
+        }
+      }
+    }))
+
     test "streams chunked responses over HTTP" (fun () -> with_server (fun _ -> {
       case raw_request "/stream" {
         Err e -> panic ("raw request failed: " <> e)
@@ -282,12 +377,64 @@ tests () = {
     }))
 
     test "streams request bodies through Edda app" (fun () -> with_streaming_server (fun _ -> {
-      let raw = "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world"
+      let raw =
+        "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world"
       case raw_request_to streaming_test_port raw {
         Err e -> panic ("raw request failed: " <> e)
         Ok response -> {
           assert_contains "HTTP/1.1 200 OK" response
           assert_contains "stream upload: hello world" response
+        }
+      }
+    }))
+
+    test "streams multipart file bodies through Edda app" (fun () -> with_streaming_server (fun _ -> {
+      let body = "--abc\r\n"
+        <> "Content-Disposition: form-data; name=\"caption\"\r\n"
+        <> "\r\n"
+        <> "hello streaming multipart\r\n"
+        <> "--abc\r\n"
+        <> "Content-Disposition: form-data; name=\"upload\"; filename=\"stream.txt\"\r\n"
+        <> "Content-Type: text/plain\r\n"
+        <> "\r\n"
+        <> "file bytes\r\n"
+        <> "--abc--"
+      let raw = "POST /multipart HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=\"abc\"\r\nContent-Length: "
+        <> show (String.byte_size body)
+        <> "\r\nConnection: close\r\n\r\n"
+        <> body
+      case raw_request_to streaming_test_port raw {
+        Err e -> panic ("raw multipart request failed: " <> e)
+        Ok response -> {
+          assert_contains "HTTP/1.1 200 OK" response
+          assert_contains "text:caption=hello streaming multipart" response
+          assert_contains "file:upload:stream.txt:Just(\"text/plain\")" response
+        }
+      }
+    }))
+
+    test "streams multipart file bodies to temp files through Edda app" (fun () -> with_streaming_server (fun _ -> {
+      let body = "--abc\r\n"
+        <> "Content-Disposition: form-data; name=\"caption\"\r\n"
+        <> "\r\n"
+        <> "temp upload\r\n"
+        <> "--abc\r\n"
+        <> "Content-Disposition: form-data; name=\"upload\"; filename=\"temp.txt\"\r\n"
+        <> "Content-Type: text/plain\r\n"
+        <> "\r\n"
+        <> "file bytes\r\n"
+        <> "--abc--"
+      let raw = "POST /multipart-temp HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=\"abc\"\r\nContent-Length: "
+        <> show (String.byte_size body)
+        <> "\r\nConnection: close\r\n\r\n"
+        <> body
+      case raw_request_to streaming_test_port raw {
+        Err e -> panic ("raw multipart temp request failed: " <> e)
+        Ok response -> {
+          assert_contains "HTTP/1.1 200 OK" response
+          assert_contains "caption=temp upload" response
+          assert_contains "filename=temp.txt" response
+          assert_contains "size=10" response
         }
       }
     }))

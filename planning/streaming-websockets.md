@@ -78,39 +78,113 @@ buffered bodies.
 
 ## 5. Streaming Multipart and Temp Files
 
-After request-body streaming exists, revisit multipart uploads.
+Status: in progress.
 
-- Parse multipart incrementally rather than splitting the full body.
-- Keep small text fields in memory.
-- Stream file parts to temporary files or caller-provided sinks.
-- Add cleanup semantics for success, typed failure, panic, and disconnect.
-- Preserve the existing buffered multipart API as a convenience wrapper.
+After request-body streaming exists, revisit multipart uploads. Keep this split
+into narrow steps so parser semantics, public API shape, temp-file lifecycle,
+and compatibility wrappers do not collapse into one large change.
 
-This likely needs a small temp-file abstraction in Saga or the stdlib.
+### 5.1 Streaming Parser, No Temp Files
+
+Status: basic implementation done and covered end-to-end.
+
+- Reads from `BodyReader` and parses multipart boundaries incrementally.
+- Does not buffer file parts into `MultipartFormValues`.
+- Keeps text parts buffered with existing multipart limits.
+- Exposes file parts as chunks through a local `MultipartSink` effect and
+  caller-provided sink handler.
+- Preserves quoted parameter and extended filename behavior from the buffered
+  parser.
+- Adds `stream_multipart` / `stream_multipart_with` as the first public API
+  surface for this path.
+- Covered by an in-process parser test and a raw HTTP E2E upload through
+  `start_streaming`.
+
+### 5.2 Public Edda API Shape
+
+Status: usable but still provisional.
+
+- Current route-level API is `stream_multipart req initial on_text on_file`.
+- Pass each part's field name, headers, optional filename, and content type.
+- Avoid returning a `MultipartFormValues`-style object for streaming files,
+  because that implies buffering.
+- Callbacks are effect-polymorphic, so route code can allocate resources or
+  update local state while parts are discovered.
+- Current `on_file` returns a `Handler MultipartSink`; revisit whether this
+  needs a more general effectful sink value later.
+
+### 5.3 Temp-File Convenience Layer
+
+Status: first pass done.
+
+- Added `stream_multipart_to_temp_files` and
+  `stream_multipart_to_temp_files_with`.
+- Files are written through an Edda-local Erlang bridge as raw bytes, not UTF-8
+  strings.
+- Returned values include text entries plus temp-file metadata: field name,
+  client filename, sanitized filename when safe, content type, path, headers,
+  and final byte size.
+- Added `delete_multipart_temp_files`; temp files are caller-owned after a
+  successful parse.
+- Covered by an in-process parser test and a raw HTTP E2E upload through
+  `start_streaming`.
+- Still open: scoped cleanup for typed failure, panic, and disconnect. That
+  likely needs either a more explicit resource-scope helper or a parser result
+  shape that can expose created files on failure.
+
+### 5.4 Buffered Compatibility Wrapper
+
+Status: decided for now.
+
+- Preserve the existing `multipart_values req` API and behavior.
+- Keep the current buffered implementation separate for now. It is stable,
+  tested, and does not require `BodyReader`.
+- Revisit reimplementing the buffered parser on top of the streaming parser
+  only if duplicate parser behavior starts to drift.
+- Keep existing size-limit errors stable unless we deliberately redesign them.
 
 ## 6. Streaming Static Files and Downloads
 
-Static files currently read the whole file before responding.
+Status: first pass done.
 
-- Add file-to-response streaming for large downloads.
-- Preserve current cache validators, content type, `HEAD`, and range behavior.
-- Decide whether single-range responses stay buffered initially or stream file
-  slices.
-- Add E2E tests for large files without asserting the whole payload in memory.
+Static files have both buffered and opt-in streaming surfaces.
+
+- Added `file_stream_response`, `file_stream_response_with_headers`,
+  `file_stream_response_as`, and `file_stream_response_as_with_headers`.
+- Added `static_dir_streaming` and `static_dir_streaming_with` as chunked
+  siblings of the existing buffered directory helpers.
+- Streaming static responses use file metadata plus chunked reads through an
+  Edda-local Erlang bridge, avoiding full-body reads for successful responses.
+- Preserves path validation, inferred content types, `Last-Modified`, weak
+  ETags, `If-None-Match`, `If-Modified-Since`, `If-Range`, `HEAD`, and single
+  byte ranges. Streamed ETags use the same size/checksum format as buffered
+  responses, computed incrementally in the static bridge.
+- Single ranges stream as `206 Partial Content` with `Content-Range` and
+  chunked transfer encoding.
+- Covered by in-process tests and raw HTTP E2E tests for full-file and range
+  responses.
 
 This is response streaming plus file I/O ergonomics.
 
 ## 7. Compression Middleware
 
-Compression should wait until request/response streaming semantics are clear.
+Status: first pass done.
 
-- Use content negotiation helpers to decide supported encodings.
-- Wrap streamed responses by compressing chunks.
-- Add `Vary: Accept-Encoding`.
-- Avoid compressing already-compressed content types and tiny responses.
+- Added `use_compression` and `use_compression_with`.
+- Supports gzip through an Edda-local Erlang zlib bridge.
+- Uses `Accept-Encoding` negotiation helpers and emits
+  `Vary: Accept-Encoding` for eligible responses.
+- Compresses buffered text-ish responses above `CompressionOptions.min_size`.
+- Wraps streamed responses by installing a gzip `Chunked` handler around the
+  original producer.
+- Removes stale `ETag` and `Content-Length` headers from compressed responses.
+- Avoids already-encoded responses, non-200 responses, binary-looking content
+  types, and buffered responses below the size threshold.
+- Covered by middleware tests for buffered gzip, negotiation skip, binary
+  content skip, and executing a compressed streamed producer.
 
-This belongs in Edda as middleware, backed by stdlib or bridge compression
-primitives.
+Still open: brotli/zstd support, richer content-type policy, and full HTTP E2E
+coverage for compressed binary response bodies.
 
 ## 8. WebSockets
 
