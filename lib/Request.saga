@@ -10,7 +10,7 @@ import Std.BitString
 import Std.Int
 import Std.List
 import Std.String
-import SagaHttp.Http (Response, pub BodyReader)
+import SagaHttp.Http (Response, pub BodyReader, pub HttpVersion)
 
 # ---------------------------------------------------------------------------
 # HTTP method
@@ -89,11 +89,13 @@ pub record RouteMatch {
 #@ matched prefix stripped. `original_path` is always the unmodified path
 #@ from the wire, useful for logging and correlation. `original_url` is the
 #@ request-target as sent on the request line. `query` is the raw query string
-#@ when present.
+#@ when present. `version` and `peer` are preserved from `saga_http`.
 pub record Request {
   method: Method,
   path: String,
   target: RequestTarget,
+  version: HttpVersion,
+  peer: (String, Int),
   original_url: String,
   original_path: String,
   scheme: Maybe String,
@@ -917,6 +919,8 @@ from_http hr = {
     method: method_from_string hr.method,
     path: details.path,
     target: target_from_http hr.target,
+    version: hr.version,
+    peer: hr.peer,
     original_url: details.original_url,
     original_path: details.path,
     scheme: details.scheme,
@@ -944,6 +948,8 @@ from_streaming_http hr = {
     method: method_from_string hr.method,
     path: details.path,
     target: target_from_http hr.target,
+    version: hr.version,
+    peer: hr.peer,
     original_url: details.original_url,
     original_path: details.path,
     scheme: details.scheme,

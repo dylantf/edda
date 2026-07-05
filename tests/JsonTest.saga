@@ -5,12 +5,12 @@ import Std.Fail (Fail)
 import Std.Test (Testing, describe, test, assert_eq)
 import Edda (Request, POST, OriginTarget)
 import Edda.Json (json, body_json, BodyError)
-import SagaHttp.Http as Http (Response)
+import SagaHttp.Http (Response, Http1_1)
 import SagaJson as J
-import SagaJson.Encode as Encode
-import SagaJson.Encode (ToJson)
-import SagaJson.Decode as Decode
+import SagaJson.Decode
 import SagaJson.Decode (FromJson)
+import SagaJson.Encode
+import SagaJson.Encode (ToJson)
 
 record JsonUser {
   id: Int,
@@ -18,11 +18,7 @@ record JsonUser {
 } deriving (Debug, Eq)
 
 impl ToJson for JsonUser {
-  to_json u =
-    Encode.object [
-      ("id", to_json u.id),
-      ("name", to_json u.name),
-    ]
+  to_json u = Encode.object [("id", to_json u.id), ("name", to_json u.name)]
 }
 
 impl FromJson for JsonUser needs {Fail J.Error} {
@@ -37,6 +33,8 @@ req_with_body body = Request {
   method: POST,
   path: "/json",
   target: OriginTarget "/json" Nothing,
+  version: Http.Http1_1,
+  peer: ("", 0),
   original_url: "/json",
   original_path: "/json",
   scheme: Nothing,

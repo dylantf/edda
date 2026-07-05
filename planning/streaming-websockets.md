@@ -192,21 +192,29 @@ Still open: brotli/zstd support and richer content-type policy.
 
 ## 8. WebSockets
 
-Do this after streaming because it needs the same headers-first connection
-split.
+Status: basic protocol and Edda adapter implemented.
 
-- In `saga_http`, detect valid WebSocket upgrade requests before normal body
+- `saga_http` detects valid WebSocket upgrade requests before normal body
   handling.
-- Validate method, `Connection`, `Upgrade`, `Sec-WebSocket-Key`, and
-  `Sec-WebSocket-Version`.
-- Send `101 Switching Protocols` with `Sec-WebSocket-Accept`.
-- Transfer control of the socket to a WebSocket frame loop instead of
+- Upgrade validation covers method, `Connection`, `Upgrade`,
+  `Sec-WebSocket-Key`, and `Sec-WebSocket-Version`.
+- Successful upgrades send `101 Switching Protocols` with
+  `Sec-WebSocket-Accept`.
+- The socket is transferred to a WebSocket frame loop instead of
   `send_response`.
-- Implement frame parsing and encoding: masking, payload lengths, opcodes,
-  close, ping/pong, and fragmentation.
-- Add limits for frame size, message size, idle timeout, and close handshake.
-- Expose a small Edda route helper after the protocol loop exists, for example
-  `websocket "/chat" handler`.
+- Frame parsing and encoding covers masking, payload lengths, core opcodes,
+  close, ping/pong, and fragmented messages.
+- Runtime options expose limits for frame size, message size, idle timeout, and
+  close handshake behavior.
+- Edda exposes `websocket "/chat" handler` and `websocket_with options ...`.
+- Edda's adapter owns route matching and request metadata; `saga_http` owns the
+  WebSocket protocol.
+- Edda has a demo `/ws/echo` route and an E2E test that performs a raw HTTP
+  upgrade and decodes the echoed WebSocket frame.
+
+Remaining polish:
+
+- Add higher-level examples only when real app code demands them.
 
 WebSocket protocol mechanics should stay below Edda. Edda should only own
 routing, request metadata, and ergonomic handler composition.

@@ -17,13 +17,15 @@ import Edda (
   default_panic_response,
   with_header
 )
-import SagaHttp.Http as Http (Response, Chunked)
+import SagaHttp.Http (Response, Chunked, Http1_1)
 
 fun req : Method -> String -> Request
 req method path = Request {
   method: method,
   path: path,
   target: OriginTarget path Nothing,
+  version: Http.Http1_1,
+  peer: ("", 0),
   original_url: path,
   original_path: path,
   scheme: Nothing,

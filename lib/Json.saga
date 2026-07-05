@@ -8,10 +8,10 @@ import Std.BitString
 import Std.List
 import Std.String
 import Edda (Request)
-import SagaHttp.Http as Http (Response, ResponseBody, text)
+import SagaHttp.Http (Response, ResponseBody, text)
 import SagaJson as J
-import SagaJson.Encode (ToJson, serialize)
 import SagaJson.Decode (FromJson, deserialize)
+import SagaJson.Encode (ToJson, serialize)
 
 #@ Encode a value as a JSON response body with the given status.
 #@ Sets `Content-Type: application/json` automatically.
@@ -59,4 +59,5 @@ body_error_response e = case e {
     let loc = if List.is_empty path then "" else $" at /{String.join "/" path}"
     text 400 $"invalid shape{loc}: expected {exp}, found {found}"
   }
+  JsonError _ -> text 400 "invalid json body"
 }

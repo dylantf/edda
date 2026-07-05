@@ -100,6 +100,8 @@ The main request fields are:
   including the raw query when present.
 - `req.target`: preserved HTTP request-target form: origin, absolute,
   authority, or asterisk.
+- `req.version`: HTTP version accepted by `saga_http`.
+- `req.peer`: connecting client IP and port when available.
 - `req.scheme`, `req.host`, `req.hostname`, `req.port`: host details when
   available from the `Host` header or an absolute/authority target.
 - `req.query`: raw query string without the leading `?`.
@@ -157,6 +159,37 @@ html 200 "<h1>Hei!</h1>" |> vary "Accept-Language"
 
 `vary` and `vary_many` append to `Vary` without duplicating existing names, and
 preserve `Vary: *`.
+
+## WebSocket routes
+
+Edda can route WebSocket upgrades with the same path matcher as ordinary
+routes:
+
+```saga
+import SagaHttp.WebSocket as Ws
+
+fun echo : Request -> Unit needs {WebSocket}
+echo _ = case read_message! () {
+  Ok (Just (Ws.TextMessage text)) -> {
+    let _ = send_text! ("echo:" <> text)
+    ()
+  }
+  _ -> ()
+}
+
+choose [
+  websocket "/ws/echo" echo,
+]
+```
+
+`websocket` only matches `GET` requests whose path is fully consumed. The
+handler runs after the HTTP upgrade completes with the `WebSocket` effect in
+scope. Use `websocket_with` when you need explicit `saga_http` WebSocket runtime
+options.
+
+Edda owns route matching and request metadata. The lower-level WebSocket
+handshake, frame parsing, masking, ping/pong, close handling, and runtime limits
+belong to `saga_http`.
 
 ## `group`: inline nesting
 

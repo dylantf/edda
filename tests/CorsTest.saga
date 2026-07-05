@@ -12,13 +12,15 @@ import Edda (
   default_cors_config,
   use_cors
 )
-import SagaHttp.Http as Http (Response)
+import SagaHttp.Http (Response, Http1_1)
 
 fun req : Method -> String -> Request
 req method path = Request {
   method: method,
   path: path,
   target: OriginTarget path Nothing,
+  version: Http.Http1_1,
+  peer: ("", 0),
   original_url: path,
   original_path: path,
   scheme: Nothing,
@@ -43,14 +45,14 @@ fun app : Request -> Response
 app _ = Http.text 200 "ok"
 
 fun cors_config : CorsConfig
-cors_config = {
-  default_cors_config |
-  allow_origins: ["https://app.example"],
-  allow_methods: [GET, POST],
-  allow_headers: ["Content-Type", "Authorization"],
-  expose_headers: ["X-Request-Id"],
-  max_age: Just 600,
-}
+cors_config =
+  { default_cors_config |
+    allow_origins: ["https://app.example"],
+    allow_methods: [GET, POST],
+    allow_headers: ["Content-Type", "Authorization"],
+    expose_headers: ["X-Request-Id"],
+    max_age: Just 600,
+  }
 
 pub fun tests : Unit -> Unit needs {Testing}
 tests () = {
@@ -98,10 +100,7 @@ tests () = {
     })
 
     test "echoes wildcard origins when credentials are enabled" (fun () -> {
-      let config = {
-        default_cors_config |
-        allow_credentials: True,
-      }
+      let config = { default_cors_config | allow_credentials: True }
       let response =
         req GET "/resource"
         |> with_header "Origin" "https://app.example"

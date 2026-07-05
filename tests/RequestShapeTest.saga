@@ -2,7 +2,7 @@ module RequestShapeTest
 
 import Std.Test (Testing, describe, test, assert_eq)
 import Edda.Request as Req (GET, OriginTarget, AbsoluteTarget, from_http)
-import SagaHttp.Http as Http (Request, RequestTarget, Origin, Absolute, Http1_1)
+import SagaHttp.Http (Request, RequestTarget, Origin, Absolute, Http1_1)
 
 fun http_req : Http.RequestTarget -> List (String, String) -> Http.Request
 http_req target headers = Http.Request {
@@ -25,6 +25,8 @@ tests () = {
         ])
       assert_eq request.method Req.GET
       assert_eq request.target (Req.OriginTarget "/articles" (Just "page=1"))
+      assert_eq request.version Http.Http1_1
+      assert_eq request.peer ("127.0.0.1", 12345)
       assert_eq request.path "/articles"
       assert_eq request.original_path "/articles"
       assert_eq request.original_url "/articles?page=1"

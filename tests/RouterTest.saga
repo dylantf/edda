@@ -14,13 +14,15 @@ import Edda (
   route,
   param
 )
-import SagaHttp.Http as Http (Response)
+import SagaHttp.Http (Response, Http1_1)
 
 fun req : Method -> String -> Request
 req method path = Request {
   method: method,
   path: path,
   target: OriginTarget path Nothing,
+  version: Http.Http1_1,
+  peer: ("", 0),
   original_url: path,
   original_path: path,
   scheme: Nothing,

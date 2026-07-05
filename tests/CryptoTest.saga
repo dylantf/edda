@@ -3,13 +3,7 @@ module CryptoTest
 import Std.BitString
 import Std.String
 import Std.Test (Testing, describe, test, assert_eq, assert_true)
-import Edda (
-  Request,
-  GET,
-  OriginTarget,
-  InvalidCookieName,
-  empty_response
-)
+import Edda (Request, GET, OriginTarget, InvalidCookieName, empty_response)
 import Edda.Crypto (
   SignedCookieError,
   cookie_secret,
@@ -27,13 +21,15 @@ import Edda.Crypto (
   set_signed_cookie,
   set_signed_cookie_checked
 )
-import SagaHttp.Http as Http (Response)
+import SagaHttp.Http (Response, Http1_1)
 
 fun req_with_cookie : String -> String -> Request
 req_with_cookie name value = Request {
   method: GET,
   path: "/",
   target: OriginTarget "/" Nothing,
+  version: Http.Http1_1,
+  peer: ("", 0),
   original_url: "/",
   original_path: "/",
   scheme: Nothing,
@@ -83,7 +79,8 @@ tests () = {
       let signed = sign_cookie_value secret "user=123"
       assert_true (String.starts_with "s:" signed)
       assert_eq (verify_cookie_value secret signed) (Ok "user=123")
-      assert_eq (verify_cookie_value secret (signed <> "x")) (Err SignedCookieBadSignature)
+      assert_eq (verify_cookie_value secret (signed
+        <> "x")) (Err SignedCookieBadSignature)
     })
 
     test "signed_cookie reads a request cookie" (fun () -> {

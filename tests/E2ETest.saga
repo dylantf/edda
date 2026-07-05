@@ -22,6 +22,7 @@ import Demo.Session
 import Demo.SpecRoutes as Spec
 import Demo.Streaming
 import Demo.TimingMiddleware as Timing
+import Demo.WebSockets
 import Edda (
   Request,
   GET,
@@ -57,10 +58,11 @@ import Edda (
   start_streaming,
   shutdown
 )
-import Rata.Fetch as Fetch
-import Rata.Fetch.Httpc as Httpc
+import Rata.Fetch
+import Rata.Fetch.Httpc
 import SagaHttp.Http (Response, text, Drained)
-import SagaHttp.Tcp as Tcp
+import SagaHttp.Tcp
+import SagaHttp.WebSocket (FrameOptions)
 
 fun test_port : Int
 test_port = 18888
@@ -98,6 +100,7 @@ router req = choose [
   mount "/form" Form.app,
   mount "/session" Session.app,
   mount "/stream" Streaming.app,
+  mount "/ws" WebSockets.app,
   mount "/compressed" (use_compression_with (CompressionOptions {
     min_size: 0,
   }) compressed_router),
@@ -162,6 +165,21 @@ raw_request_bytes_to port raw = case Tcp.connect "127.0.0.1" port 5000 {
     let _ = Tcp.send sock (BitString.from_string raw)
     recv_all sock <<>>
   }
+}
+
+fun raw_bitstring_request_to : Int -> BitString -> Result BitString String
+raw_bitstring_request_to port raw = case Tcp.connect "127.0.0.1" port 5000 {
+  Err e -> Err e
+  Ok sock -> {
+    let _ = Tcp.send sock raw
+    recv_all sock <<>>
+  }
+}
+
+fun websocket_frame_options : FrameOptions
+websocket_frame_options = FrameOptions {
+  max_frame_size: 1024,
+  require_mask: False,
 }
 
 fun list_starts_with : List Int -> List Int -> Bool
@@ -430,6 +448,36 @@ tests () = {
           assert_contains "5\r\nbeta\n\r\n" response
           assert_contains "5\r\ndone\n\r\n" response
           assert_contains "0\r\n\r\n" response
+        }
+      }
+    }))
+
+    test "upgrades and echoes WebSocket messages through Edda routing" (fun () -> with_server (fun _ -> {
+      let request = BitString.from_string ("GET /ws/echo HTTP/1.1\r\n"
+        <> "Host: localhost\r\n"
+        <> "Upgrade: websocket\r\n"
+        <> "Connection: keep-alive, Upgrade\r\n"
+        <> "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        <> "Sec-WebSocket-Version: 13\r\n"
+        <> "\r\n")
+        <> <<129, 130, 55, 250, 33, 61, 127, 147>>
+      case raw_bitstring_request_to test_port request {
+        Err e -> panic ("raw websocket request failed: " <> e)
+        Ok response -> case split_http_response response {
+          Nothing -> panic "could not split WebSocket HTTP response"
+          Just (head, body) -> {
+            assert_contains "HTTP/1.1 101 Switching Protocols" head
+            assert_contains "Upgrade: websocket" head
+            assert_contains "Connection: Upgrade" head
+            case WebSocket.decode_frame_with websocket_frame_options body {
+              Ok (frame, leftover) -> {
+                assert_eq frame.opcode WebSocket.Text
+                assert_eq (BitString.to_string frame.payload) (Ok "echo:Hi")
+                assert_eq leftover <<>>
+              }
+              Err e -> panic ("could not decode WebSocket frame: " <> debug e)
+            }
+          }
         }
       }
     }))

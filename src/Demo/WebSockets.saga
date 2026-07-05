@@ -1,0 +1,22 @@
+#@ WebSocket routing demo.
+module Demo.WebSockets
+
+import Edda (Request, websocket, choose, WebSocket)
+import SagaHttp.Http (Response)
+import SagaHttp.WebSocket as Ws
+
+fun echo_once : Request -> Unit needs {WebSocket}
+echo_once _ = case read_message! () {
+  Ok (Just (Ws.TextMessage text)) -> {
+    let _ = send_text! ("echo:" <> text)
+    ()
+  }
+  Ok (Just (Ws.BinaryMessage bytes)) -> {
+    let _ = send_binary! bytes
+    ()
+  }
+  _ -> ()
+}
+
+pub fun app : Request -> Response
+app req = choose [websocket "/echo" echo_once] req

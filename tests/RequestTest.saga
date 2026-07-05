@@ -55,12 +55,15 @@ import Edda (
   sanitize_filename
 )
 import Edda.Request as Req (Request, OriginTarget)
+import SagaHttp.Http (Http1_1)
 
 fun req : Method -> String -> Req.Request
 req method path = Request {
   method: method,
   path: path,
   target: Req.OriginTarget path Nothing,
+  version: Http.Http1_1,
+  peer: ("", 0),
   original_url: path,
   original_path: path,
   scheme: Nothing,

@@ -7,9 +7,21 @@ module Edda.Router
 
 import Std.List
 import Std.String
-import Edda.Request (Request, RouteMatch, Method, GET, OPTIONS, HEAD)
+import Edda.Request as Req (
+  RouteMatch,
+  Method,
+  GET,
+  OPTIONS,
+  HEAD,
+  CustomMethod,
+  OriginTarget,
+  AbsoluteTarget,
+  AuthorityTarget,
+  AsteriskTarget
+)
 import Edda.Response (not_found, no_content, with_header)
-import SagaHttp.Http (Response, ResponseBody, text)
+import SagaHttp.Http (Response, ResponseBody, Request, text)
+import SagaHttp.WebSocket (WebSocket, Options)
 
 # ---------------------------------------------------------------------------
 # Skip effect — "this handler doesn't match, try the next one"
@@ -39,7 +51,7 @@ fun consumed_path : List String -> List String -> String
 consumed_path pattern_segs path_segs =
   segments_to_path (List.take (List.length pattern_segs) path_segs)
 
-fun add_match : RouteMatch -> Request -> Request
+fun add_match : RouteMatch -> Req.Request -> Req.Request
 add_match matched req =
   { req |
     matches: req.matches <> [matched],
@@ -49,12 +61,12 @@ add_match matched req =
 # Match a pattern (segments) against the START of path segments.
 # `:name` segments capture into the params list.
 # Returns Just (new captures, remaining segments) or Nothing.
-fun match_prefix : List String
-  -> List String
-  -> Maybe (List (String, String), List String)
+fun match_prefix :
+  List String -> List String -> Maybe (List (String, String), List String)
 match_prefix pattern path = match_prefix_loop pattern path []
 
-fun match_prefix_loop : List String
+fun match_prefix_loop :
+     List String
   -> List String
   -> List (String, String)
   -> Maybe (List (String, String), List String)
@@ -72,10 +84,11 @@ match_prefix_loop (p :: ps) (s :: ss) captures = case p {
 #@ Build a route. If the pattern fully consumes the path and the method matches,
 #@ the handler runs. If only the path matches, `choose` can turn the method miss
 #@ into `405 Method Not Allowed`.
-pub fun route : Method
+pub fun route :
+     Method
   -> (path: String)
-  -> (Request -> Response needs {..e})
-  -> Request
+  -> (Req.Request -> Response needs {..e})
+  -> Req.Request
   -> Response
   needs {Skip, ..e}
 route m pattern h req = case match_prefix (path_segments pattern) (path_segments req.path) {
@@ -94,6 +107,44 @@ route m pattern h req = case match_prefix (path_segments pattern) (path_segments
   _ -> skip! ()
 }
 
+#@ Build a WebSocket route.
+#@
+#@ If the pattern fully consumes the path and the request method is `GET`, the
+#@ handler runs after the HTTP upgrade completes with the `WebSocket` effect in
+#@ scope. Edda owns route matching and request metadata; `saga_http` owns the
+#@ WebSocket protocol.
+pub fun websocket :
+     String
+  -> (Req.Request -> Unit needs {WebSocket, ..e})
+  -> Req.Request
+  -> Response
+  needs {Skip, ..e}
+websocket pattern h req = websocket_with WebSocket.default_options pattern h req
+
+#@ Build a WebSocket route with explicit `saga_http` runtime options.
+pub fun websocket_with :
+     Options
+  -> String
+  -> (Req.Request -> Unit needs {WebSocket, ..e})
+  -> Req.Request
+  -> Response
+  needs {Skip, ..e}
+websocket_with options pattern h req = case match_prefix (path_segments pattern) (path_segments req.path) {
+  Just (captures, []) ->
+    if req.method == GET then {
+      let matched = RouteMatch {
+        pattern: pattern,
+        path: req.path,
+        params: captures,
+      }
+      let next_req = add_match matched req
+      Http.websocket_with options (to_http_request next_req) (fun () ->
+        h next_req)
+    }
+    else method_not_allowed! [CustomMethod "GET"]
+  _ -> skip! ()
+}
+
 # ---------------------------------------------------------------------------
 # choose — try each route in order; first one that doesn't skip wins.
 # ---------------------------------------------------------------------------
@@ -103,14 +154,14 @@ route m pattern h req = case match_prefix (path_segments pattern) (path_segments
 #@ If no path matches, returns `not_found`. If a path matches only with other
 #@ methods, returns `405 Method Not Allowed` with `Allow`. `OPTIONS` receives an
 #@ automatic empty response for matched paths.
-pub fun choose : List (Request -> Response needs {Skip, ..e})
-  -> Request
-  -> Response
+pub fun choose :
+  List (Req.Request -> Response needs {Skip, ..e}) -> Req.Request -> Response
   needs {..e}
 choose routes req = choose_loop routes req []
 
-fun choose_loop : List (Request -> Response needs {Skip, ..e})
-  -> Request
+fun choose_loop :
+     List (Req.Request -> Response needs {Skip, ..e})
+  -> Req.Request
   -> List Method
   -> Response
   needs {..e}
@@ -125,14 +176,14 @@ choose_loop routes req allowed = case routes {
 # Like `choose`, but preserves `Skip` when nothing matches. Used by `group` so
 # a prefix match only rewrites the request for inner routes; it does not claim
 # the whole prefix by turning inner misses into 404s.
-fun choose_or_skip : List (Request -> Response needs {Skip, ..e})
-  -> Request
-  -> Response
+fun choose_or_skip :
+  List (Req.Request -> Response needs {Skip, ..e}) -> Req.Request -> Response
   needs {Skip, ..e}
 choose_or_skip routes req = choose_or_skip_loop routes req []
 
-fun choose_or_skip_loop : List (Request -> Response needs {Skip, ..e})
-  -> Request
+fun choose_or_skip_loop :
+     List (Req.Request -> Response needs {Skip, ..e})
+  -> Req.Request
   -> List Method
   -> Response
   needs {Skip, ..e}
@@ -151,7 +202,26 @@ method_matches route_method req_method = route_method == req_method
 fun without_body : Response -> Response
 without_body resp = { resp | body: Buffered "" }
 
-fun miss_response : Request -> List Method -> Response
+fun to_http_request : Req.Request -> Http.Request
+to_http_request req = Request {
+  method: show req.method,
+  path: req.original_path,
+  target: to_http_target req,
+  version: req.version,
+  headers: req.headers,
+  body: req.body,
+  peer: req.peer,
+}
+
+fun to_http_target : Req.Request -> Http.RequestTarget
+to_http_target req = case req.target {
+  OriginTarget path query -> Http.Origin path query
+  AbsoluteTarget uri -> Http.Absolute uri
+  AuthorityTarget authority -> Http.Authority authority
+  AsteriskTarget -> Http.Asterisk
+}
+
+fun miss_response : Req.Request -> List Method -> Response
 miss_response req allowed =
   if List.is_empty allowed then not_found
   else if req.method == OPTIONS then options_response allowed
@@ -204,9 +274,10 @@ append_method method methods =
 #@ Captured `:name` params accumulate and are visible to sub-routes. If the
 #@ prefix matches but no inner route matches, `group` skips so later outer
 #@ routes can still run.
-pub fun group : String
-  -> List (Request -> Response needs {Skip, ..e})
-  -> Request
+pub fun group :
+     String
+  -> List (Req.Request -> Response needs {Skip, ..e})
+  -> Req.Request
   -> Response
   needs {Skip, ..e}
 group prefix routes req = {
@@ -236,10 +307,8 @@ group prefix routes req = {
 #@ Captured `:name` params accumulate and are visible to the sub-app. Unlike
 #@ `group`, the mounted app is terminal once the prefix matches: its own 404s
 #@ and 405s are returned directly.
-pub fun mount : String
-  -> (Request -> Response needs {..e})
-  -> Request
-  -> Response
+pub fun mount :
+  String -> (Req.Request -> Response needs {..e}) -> Req.Request -> Response
   needs {Skip, ..e}
 mount prefix app req = {
   let prefix_segs = path_segments prefix

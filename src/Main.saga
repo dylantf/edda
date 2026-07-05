@@ -10,6 +10,7 @@ import Demo.Session
 import Demo.SpecRoutes as Spec
 import Demo.Streaming
 import Demo.TimingMiddleware as Timing
+import Demo.WebSockets
 import Edda (
   Request,
   GET,
@@ -40,6 +41,7 @@ home _ =
       /form, /form/multipart
       /session, /session/secret
       /stream
+      /ws/echo
       /static/cats/cat1.jpg
       /json/users, /json/users/:id, POST /json/users, POST /json/users/effect
     """
@@ -61,6 +63,7 @@ router req = choose [
   mount "/form" Form.app,
   mount "/session" Session.app,
   mount "/stream" Streaming.app,
+  mount "/ws" WebSockets.app,
   mount "/json" (use_cors json_cors JsonApi.app),
   mount "/spec" Spec.app,
   fun r -> home r,

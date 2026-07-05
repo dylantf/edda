@@ -62,12 +62,12 @@ next, deferred, or intentionally punted.
 
 ## Hard Stuff
 
-- [ ] Streaming and WebSockets implementation journey. Follow
-  `planning/streaming-websockets.md`: response streaming and basic request
-  streaming are done; multipart/file streaming, compression, and WebSockets
-  remain.
-- [ ] Streaming multipart/temp-file story with cleanup semantics.
-- [ ] Compression middleware, likely tied to streaming and content negotiation.
-- [ ] WebSocket or upgrade support, if Edda grows beyond HTTP request/response.
+- [x] Streaming and WebSockets implementation journey. Follow
+  `planning/streaming-websockets.md`: response streaming, basic request
+  streaming, streaming multipart/temp-file uploads, streaming static files,
+  compression, and basic WebSocket routing are implemented.
+- [x] Streaming multipart/temp-file story with cleanup semantics.
+- [x] Compression middleware, tied to streaming and content negotiation.
+- [x] Basic WebSocket routing backed by `saga_http` upgrade support.
 - [ ] Production-grade file serving details: directory listings policy, stronger
   cache controls, additional range behavior, and platform edge cases.
