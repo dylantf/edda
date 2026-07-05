@@ -617,6 +617,12 @@ pub type RequestBodyError =
   | BodyNotUtf8
   deriving (Debug, Eq)
 
+#@ Errors from streaming request body helpers.
+pub type StreamingBodyError =
+  | StreamingBodyReadError Http.ParseError
+  | StreamingBodyNotUtf8
+  deriving (Debug, Eq)
+
 #@ Return the buffered request body bytes, or `MissingBody`.
 pub fun body_bytes : Request -> Result BitString RequestBodyError
 body_bytes req = case req.body {
@@ -632,6 +638,29 @@ body_text req = case req.body {
     Ok value -> Ok value
     Err _ -> Err BodyNotUtf8
   }
+}
+
+#@ Buffer the remaining streaming request body bytes through `BodyReader`.
+#@
+#@ This is for handlers started with `start_streaming`/`serve_streaming`.
+pub fun streaming_body_bytes : Unit -> Result BitString StreamingBodyError
+  needs {BodyReader}
+streaming_body_bytes _ = case read_body_all! () {
+  Ok body -> Ok body
+  Err e -> Err (StreamingBodyReadError e)
+}
+
+#@ Buffer and decode the remaining streaming request body as UTF-8 text.
+#@
+#@ This is for handlers started with `start_streaming`/`serve_streaming`.
+pub fun streaming_body_text : Unit -> Result String StreamingBodyError
+  needs {BodyReader}
+streaming_body_text _ = case streaming_body_bytes () {
+  Ok body -> case BitString.to_string body {
+    Ok value -> Ok value
+    Err _ -> Err StreamingBodyNotUtf8
+  }
+  Err e -> Err e
 }
 
 #@ Errors from content-type checks.

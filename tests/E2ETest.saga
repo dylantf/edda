@@ -35,6 +35,7 @@ import Edda (
   static_dir,
   RequestParserConfig,
   BodyReader,
+  streaming_body_text,
   create_app,
   use_routes,
   use_port,
@@ -131,11 +132,8 @@ raw_request_to port raw = case Tcp.connect "127.0.0.1" port 5000 {
 }
 
 fun streaming_upload : Request -> Response needs {BodyReader}
-streaming_upload _ = case read_body_all! () {
-  Ok body -> case BitString.to_string body {
-    Ok body_text -> text 200 $"stream upload: {body_text}"
-    Err _ -> text 500 "binary body"
-  }
+streaming_upload _ = case streaming_body_text () {
+  Ok body_text -> text 200 $"stream upload: {body_text}"
   Err _ -> text 400 "body error"
 }
 

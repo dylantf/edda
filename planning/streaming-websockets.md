@@ -58,7 +58,7 @@ the existing `parse_request` flow.
 
 ## 4. Add Edda Request Streaming Helpers
 
-Status: basic adapter done; convenience helpers still open.
+Status: done for the basic buffered-helper layer.
 
 Once `saga_http` can hand a body reader to user code, Edda can provide small
 helpers without bloating `Request`.
@@ -68,10 +68,10 @@ helpers without bloating `Request`.
 - Added `from_streaming_http`, `to_streaming_handler`,
   `to_streaming_handler_with`, `start_streaming`, and `serve_streaming`.
 - Re-exported `BodyReader` through Edda's request surface.
+- Added `streaming_body_bytes` and `streaming_body_text` as explicit helpers
+  for handlers that want to buffer the remaining streamed request body.
 - Added an E2E test that starts a streaming Edda app, sends a raw POST, and
-  reads the body with `read_body_all!`.
-- Still open: decide whether Edda should add convenience helpers like
-  streaming `body_bytes` / `body_text` wrappers that buffer through the reader.
+  reads the body with `streaming_body_text`.
 
 This should preserve the current simple route style for apps that only need
 buffered bodies.

@@ -33,8 +33,9 @@ next, deferred, or intentionally punted.
 - [x] Edda response streaming helper and demo route backed by
   `SagaHttp.Http.stream`, with raw HTTP E2E coverage for chunked framing.
 - [x] Headers-first request parsing and `BodyReader` in `saga_http`, with
-  Edda `start_streaming`/`serve_streaming` adapters and E2E coverage for
-  streamed request bodies.
+  Edda `start_streaming`/`serve_streaming` adapters,
+  `streaming_body_bytes`/`streaming_body_text`, and E2E coverage for streamed
+  request bodies.
 - [x] In-process `Std.Test` harness covering router, requests, responses,
   JSON, CORS, static files, signed cookies, middleware, and specs.
 - [x] HTTP E2E test harness using Rata against a real Edda server, covering
