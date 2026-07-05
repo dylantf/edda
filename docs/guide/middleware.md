@@ -83,6 +83,17 @@ create_app
 
 For sub-apps or explicit wrapping, use `use_security_headers`.
 
+Compression is also a wrap:
+
+```saga
+use_compression app req
+```
+
+`use_compression` negotiates `Accept-Encoding`, emits
+`Vary: Accept-Encoding`, gzip-compresses eligible buffered responses, and wraps
+eligible streamed responses. Use `use_compression_with` to tune thresholds and
+policy.
+
 ### Example: panic recovery
 
 ```saga

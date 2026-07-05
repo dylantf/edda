@@ -1,7 +1,7 @@
 # Forms, Cookies, and Static Files
 
 This page covers the practical helpers that sit beside routing: decoded request
-bodies, cookies, signed cookies, and buffered file serving.
+bodies, cookies, signed cookies, and file serving.
 
 ## URL-Encoded Forms
 
@@ -39,10 +39,20 @@ case multipart_values req {
 }
 ```
 
-Multipart parsing is intentionally buffered for now. Size limits are enabled by
-default; use `use_options` or `multipart_values_with` to tune them. For saving
-client filenames, call `sanitize_filename` before treating a filename as a local
-basename.
+Buffered multipart parsing keeps each text value and file body in memory. Size
+limits are enabled by default; use `use_options` or `multipart_values_with` to
+tune them. For saving client filenames, call `sanitize_filename` before
+treating a filename as a local basename.
+
+For large uploads, streaming handlers can parse multipart bodies incrementally:
+
+```saga
+stream_multipart req [] on_text on_file
+```
+
+Use `stream_multipart_to_temp_files` when the app wants Edda to write uploaded
+files to caller-owned temp paths and return metadata. Call
+`delete_multipart_temp_files` after the app is done with those files.
 
 ## Cookies
 
@@ -104,3 +114,13 @@ static_dir_with options "/assets" "priv/assets" req
 
 Use `file_response` or `file_response_as` when a route needs to serve one known
 filesystem path.
+
+For large files, use the streaming variants:
+
+```saga
+static_dir_streaming "/static" "src/static"
+file_stream_response "src/static/cats/cat1.jpg"
+```
+
+Streaming file responses avoid buffering the whole successful file response in
+memory while preserving validators, `HEAD`, and single byte ranges.

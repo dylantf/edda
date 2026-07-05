@@ -33,7 +33,7 @@
     {
       "slug": "forms-cookies-static",
       "title": "Forms, cookies, and static files",
-      "description": "URL-encoded and multipart bodies, cookie helpers, signed cookies, and buffered static files.",
+      "description": "URL-encoded and multipart bodies, cookie helpers, signed cookies, and static file helpers.",
       "group": "guide"
     },
     {

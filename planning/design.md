@@ -730,7 +730,7 @@ unrelated ambient context can still write their own boundary with `from_http`.
 
 ### Static files
 
-Buffered static files are now in core:
+Static files are now in core:
 
 - `file_response : String -> Response needs {File}` serves a known filesystem
   path with inferred content type. Buffered file responses emit
@@ -755,6 +755,12 @@ Buffered static files are now in core:
   adds explicit static-directory policy. `StaticOptions` currently supports an
   optional `Cache-Control` value and optional root index file. The default
   policy tries `index.html` and emits no cache header.
+- `file_stream_response`, `file_stream_response_as`, and their
+  `_with_headers` variants stream known filesystem paths without buffering the
+  whole successful response body.
+- `static_dir_streaming` and `static_dir_streaming_with` provide chunked static
+  directory serving while preserving path validation, validators, `HEAD`, and
+  single byte range behavior.
 
 MIME detection covers common text, image, font, audio, video, archive, and web
 asset extensions, falling back to `application/octet-stream`.
@@ -765,13 +771,12 @@ index-file fallback policy. Directory listings remain out of scope.
 ### Streaming files and large responses
 
 `saga_http` supports chunked responses with a `Chunked` effect inside the stream
-producer. True file streaming needs the producer to read file chunks while also
-writing response chunks. If the producer can only need `{Chunked}`, this may
-require a `saga_http` API change rather than an Edda helper.
+producer. Edda exposes this through `stream`, `start_streaming`, file-stream
+responses, streaming static directories, gzip compression wrapping streamed
+responses, and streaming request-body adapters backed by `BodyReader`.
 
-This should get its own design pass before we promise file streaming, server
-sent events, long-lived streams, or any helper that needs cleanup after partial
-writes.
+Still worth a later design pass: server-sent events, long-lived response
+streams, richer cancellation semantics, and cleanup hooks after partial writes.
 
 ### Multipart forms and uploads
 
@@ -814,23 +819,37 @@ multipart `Content-Disposition` fields. When both `filename*` and `filename`
 are present, Edda prefers the decoded extended value and falls back to
 `filename` if the extended value is invalid.
 
-Remaining multipart polish:
+Streaming multipart parsing is also implemented for large uploads:
 
-- Streaming/temp-file story: large uploads need streaming/backpressure,
-  temporary storage, and cleanup semantics. Those probably need streaming
-  request body support in `saga_http` before they are pleasant.
+- `stream_multipart` and `stream_multipart_with` parse incrementally from
+  `BodyReader`, keep text fields buffered, and stream file chunks into a
+  route-provided `MultipartSink`.
+- `stream_multipart_to_temp_files` and
+  `stream_multipart_to_temp_files_with` write file parts to caller-owned temp
+  paths and return metadata.
+- `delete_multipart_temp_files` removes temp files after the app is done with
+  them. Parser/write failures clean up files created before the error.
+
+Remaining multipart polish: scoped cleanup helpers for callback panics or early
+exits, if real app code needs that shape.
 
 ### Security helpers
 
 Security policy should stay explicit and composable, mostly as response/request
-helpers or wrap functions rather than router magic. Likely useful slices:
+helpers or wrap functions rather than router magic. Implemented slices:
+
+- signed-cookie helpers and presets;
+- checked cookie setters for invalid cookie names;
+- security header defaults, opt-out, custom policy, and `use_security_headers`
+  wrapping.
+
+Likely useful later slice:
 
 - CSRF helpers for form apps.
-- Security header defaults and wrappers for common headers such as HSTS,
-  `X-Content-Type-Options`, and frame policy.
 
-These should be opt-in. Edda should avoid pretending one default security policy
-fits every app.
+Security headers are default-on at `create_app`, with `SecurityHeadersNone` and
+`SecurityHeadersCustom` available at the app root. Edda should still avoid
+pretending one full security policy fits every app.
 
 Signed cookies now live in `Edda.Crypto` as the first security helper. The
 module has two layers:
@@ -899,14 +918,20 @@ Current coverage:
   filename sanitizing, quoted and extended multipart parameters, file parts,
   and multipart size limits.
 - `RequestShapeTest`: `from_http` adaptation, original URL fields,
-  request-target preservation, and host/port decomposition.
+  request-target preservation, HTTP version/peer preservation, and host/port
+  decomposition.
 - `ResponseTest`: response constructors, status/header mutators, redirects,
   HTML, and binary bodies.
 - `CorsTest`: CORS actual requests, preflight handling, disallowed origins,
   exposed headers, and credentialed wildcard origin echoing.
 - `SpecTest`: typed `SchemaFor` witnesses render into OpenAPI response schemas.
 - `StaticTest`: static directory routing, file headers, index files, cache
-  headers, `HEAD`, `If-None-Match`, and single byte ranges.
+  headers, `HEAD`, `If-None-Match`, streaming static files, and single byte
+  ranges.
+- `MiddlewareTest`: wrap helpers, panic recovery, and compression middleware.
+- `E2ETest`: real HTTP coverage for forms, signed sessions, static files,
+  streaming, compression, request-body streaming, multipart streaming,
+  WebSocket upgrade/echo, and CORS preflights.
 
 Use `saga test` for fast regressions and keep browser/demo checks for behavior
 that genuinely needs a running server.

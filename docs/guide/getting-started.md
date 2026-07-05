@@ -6,7 +6,8 @@ router, request/response wrappers, and a few conventions for installing
 effects on your routes.
 
 > **Status: early but usable.** The router, app root, request/response helpers,
-> forms, cookies, static files, CORS, and JSON APIs are the first stable slice.
+> forms, cookies, static files, streaming, CORS, JSON, and WebSocket APIs are
+> the first stable slice.
 > `Edda.Spec` is an experimental sidecar for type-driven route contracts and
 > OpenAPI generation, not the primary routing API.
 
@@ -17,7 +18,7 @@ effects on your routes.
 - An app root (`create_app`, `use_routes`, `start`, `wait`, `serve`) that wraps
   `saga_http` while still letting your app decide where effects are discharged.
 - Lean request/response helpers: headers, cookies, forms, multipart uploads,
-  static files, content negotiation, redirects, and `Vary`.
+  static files, streaming, content negotiation, redirects, and `Vary`.
 - Three composable middleware shapes — wrap functions, opt-in effect
   handlers, and ambient context handlers — all of which fall out of
   ordinary Saga features rather than a `Middleware` type.
@@ -189,6 +190,8 @@ The demo server listens on `http://localhost:8080`.
 - `/session/secret` is a protected route that redirects back to `/session`
   unless the demo session cookie is present.
 - `/static/cats/cat1.jpg` is served by the static-directory helper.
+- `/stream` demonstrates chunked response streaming.
+- `/ws/echo` demonstrates WebSocket routing.
 - `/json/*` demonstrates JSON request/response helpers and CORS.
 - `/errors/*` demonstrates typed `Fail` and panic recovery.
 
@@ -201,7 +204,7 @@ The demo server listens on `http://localhost:8080`.
   plus `use_panic_recovery` for the unexpected.
 - [JSON](json.md) — `Edda.Json` for typed request and response bodies.
 - [Forms, cookies, and static files](forms-cookies-static.md) — body helpers,
-  signed cookies, and serving files.
+  streaming uploads, signed cookies, and serving files.
 - [Runtime model](runtime-model.md) — one BEAM process per request,
   what falls out of it, and the supervision / cleanup patterns it
   enables.
