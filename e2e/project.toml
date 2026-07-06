@@ -1,0 +1,12 @@
+[project]
+name = "edda-e2e"
+
+[library]
+module = "EddaE2E"
+expose = []
+
+[deps]
+edda = { path = ".." }
+rata = { path = "../../rata" }
+saga_http = { path = "../../saga_http" }
+saga_json = { path = "../../saga_json" }

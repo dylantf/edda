@@ -8,8 +8,8 @@ effects on your routes.
 > **Status: early but usable.** The router, app root, request/response helpers,
 > forms, cookies, static files, streaming, CORS, JSON, and WebSocket APIs are
 > the first stable slice.
-> `Edda.Spec` is an experimental sidecar for type-driven route contracts and
-> OpenAPI generation, not the primary routing API.
+> `Edda.Spec` is the optional route-contract layer for JSON APIs that want
+> OpenAPI generation.
 
 ## What it gives you
 
@@ -25,6 +25,8 @@ effects on your routes.
 - A small `Edda.Json` module that bridges to
   [`saga_json`](https://github.com/dylantf/saga_json) for typed
   encoding and decoding.
+- An optional [`Edda.Spec`](openapi.md) layer for JSON endpoint contracts and
+  OpenAPI output.
 
 It is _not_ opinionated about databases, ORMs, templating, logging
 formats, or app structure.

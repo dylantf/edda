@@ -9,4 +9,4 @@ title: Modules
 - [Edda.Json](Edda.Json.md) — JSON request/response helpers for Edda.
 - [Edda.Middleware](Edda.Middleware.md) — Small wrapper-style middleware helpers.
 - [Edda.Security](Edda.Security.md) — Security header policy helpers.
-- [Edda.Spec](Edda.Spec.md) — Experimental sidecar for endpoint specifications and OpenAPI output.
+- [Edda.Spec](Edda.Spec.md) — Optional endpoint specification and OpenAPI output helpers.

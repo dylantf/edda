@@ -14,15 +14,6 @@ import Std.Test (
   assert_true,
   assert_false
 )
-import Demo.AuthMiddleware as Auth
-import Demo.ErrorMiddleware as Errors
-import Demo.Form
-import Demo.JsonApi
-import Demo.Session
-import Demo.SpecRoutes as Spec
-import Demo.Streaming
-import Demo.TimingMiddleware as Timing
-import Demo.WebSockets
 import Edda (
   Request,
   GET,
@@ -34,6 +25,17 @@ import Edda (
   mount,
   choose,
   route,
+  websocket,
+  WebSocket,
+  stream,
+  Chunked,
+  html,
+  redirect,
+  form_value,
+  form_values,
+  form_entries,
+  default_session_cookie_options,
+  CookieOptions,
   static_dir,
   static_dir_streaming,
   RequestParserConfig,
@@ -57,6 +59,12 @@ import Edda (
   start,
   start_streaming,
   shutdown
+)
+import Edda.Crypto (
+  CookieSecret,
+  cookie_secret,
+  signed_cookie,
+  set_signed_cookie_with
 )
 import Rata.Fetch
 import Rata.Fetch.Httpc
@@ -90,22 +98,141 @@ compressed_home _ = text 200 "{\"ok\":true,\"message\":\"compressed\"}"
 fun compressed_router : Request -> Response
 compressed_router req = choose [route GET "/" compressed_home] req
 
+fun form_page : Request -> Response
+form_page _ =
+  html 200 """
+    <!doctype html>
+    <html>
+      <head><meta charset="utf-8"><title>Edda form demo</title></head>
+      <body>
+        <h1>Edda form demo</h1>
+        <form method="post" action="/form">
+          <input name="name" value="Alice Smith">
+          <input name="email" value="alice@example.com">
+          <textarea name="notes">hello from a form</textarea>
+          <input type="checkbox" name="tags" value="demo" checked>
+          <input type="checkbox" name="tags" value="forms" checked>
+          <button type="submit">Submit</button>
+        </form>
+      </body>
+    </html>
+    """
+
+fun format_entry : (String, String) -> String
+format_entry (name, value) = name <> " = " <> value
+
+fun submit_form : Request -> Response needs {RequestParserConfig}
+submit_form req = case form_values req {
+  Err e -> text 400 $"form error: {debug e}"
+  Ok values -> {
+    let rendered =
+      String.join "\n" (List.map format_entry (form_entries values))
+    html 200 $"""
+      <!doctype html>
+      <html>
+        <head><meta charset="utf-8"><title>Edda form result</title></head>
+        <body>
+          <h1>Submitted form values</h1>
+          <pre>{rendered}</pre>
+        </body>
+      </html>
+      """
+  }
+}
+
+fun form_app : Request -> Response needs {RequestParserConfig}
+form_app req = choose [route GET "/" form_page, route POST "/" submit_form] req
+
+fun session_cookie_name : String
+session_cookie_name = "edda_e2e_user"
+
+fun session_secret : CookieSecret
+session_secret = cookie_secret "edda e2e development secret"
+
+fun session_cookie_options : CookieOptions
+session_cookie_options =
+  { default_session_cookie_options | path: Just "/session" }
+
+fun session_user : Request -> Maybe String
+session_user req = case signed_cookie session_secret session_cookie_name req {
+  Ok username -> Just username
+  Err _ -> Nothing
+}
+
+fun show_session : Request -> Response
+show_session req = case session_user req {
+  Just username -> html 200 $"<h1>Edda session demo</h1><p>{username}</p>"
+  Nothing -> html 200 "<h1>Edda session demo</h1>"
+}
+
+fun show_secret : Request -> Response
+show_secret req = case session_user req {
+  Just username -> html 200 $"<h1>Secret session page</h1><p>{username}</p>"
+  Nothing -> redirect 303 "/session"
+}
+
+fun login : Request -> Response needs {RequestParserConfig}
+login req = case form_value "username" req {
+  Ok (Just username) ->
+    redirect 303 "/session"
+    |> set_signed_cookie_with session_secret session_cookie_name username session_cookie_options
+  Ok Nothing -> text 400 "username required"
+  Err e -> text 400 $"form error: {debug e}"
+}
+
+fun session_app : Request -> Response needs {RequestParserConfig}
+session_app req =
+  choose [
+    route GET "/" show_session,
+    route GET "/secret" show_secret,
+    route POST "/login" login,
+  ] req
+
+fun stream_chunks : Request -> Response
+stream_chunks _ = stream 200 [("Content-Type", "text/plain")] (fun () -> {
+  write_chunk! (BitString.from_string "alpha\n")
+  write_chunk! (BitString.from_string "beta\n")
+  write_chunk! (BitString.from_string "done\n")
+})
+
+fun stream_app : Request -> Response
+stream_app req = choose [route GET "/" stream_chunks] req
+
+fun echo_once : Request -> Unit needs {WebSocket}
+echo_once _ = case read_message! () {
+  Ok (Just (WebSocket.TextMessage text)) -> {
+    let _ = send_text! ("echo:" <> text)
+    ()
+  }
+  Ok (Just (WebSocket.BinaryMessage bytes)) -> {
+    let _ = send_binary! bytes
+    ()
+  }
+  _ -> ()
+}
+
+fun websocket_app : Request -> Response
+websocket_app req = choose [websocket "/echo" echo_once] req
+
+fun json_users : Request -> Response
+json_users _ = text 200 "[]"
+
+fun json_app : Request -> Response
+json_app req =
+  choose [route GET "/users" json_users, route POST "/users" json_users] req
+
 fun router : Request -> Response needs {RequestParserConfig}
 router req = choose [
-  static_dir "/static" "src/static",
-  static_dir_streaming "/stream-docs" "docs",
-  mount "/timing" Timing.app,
-  mount "/secret" Auth.app,
-  mount "/errors" Errors.app,
-  mount "/form" Form.app,
-  mount "/session" Session.app,
-  mount "/stream" Streaming.app,
-  mount "/ws" WebSockets.app,
+  static_dir "/static" "fixtures/static",
+  static_dir_streaming "/stream-docs" "fixtures/docs",
+  mount "/form" form_app,
+  mount "/session" session_app,
+  mount "/stream" stream_app,
+  mount "/ws" websocket_app,
   mount "/compressed" (use_compression_with (CompressionOptions {
     min_size: 0,
   }) compressed_router),
-  mount "/json" (use_cors json_cors JsonApi.app),
-  mount "/spec" Spec.app,
+  mount "/json" (use_cors json_cors json_app),
   fun r -> home r,
 ] req with {fs}
 

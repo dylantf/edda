@@ -1,39 +1,57 @@
 module Demo.SpecRoutes
 
-# Experimental sidecar demo: build routes via the Edda.Spec builder. Same
-# definitions drive both the runtime router and the OpenAPI document at
-# /openapi.json. This is not the primary Edda routing style; it is a playground
-# for type-driven route contracts.
+# OpenAPI route-contract demo: the same definitions drive both runtime routing
+# and the OpenAPI document at /openapi.json.
 
+import Std.Fail (Fail)
 import Std.List
-import Edda (Request, GET, choose, param)
+import Edda (Request, GET, POST, choose, param)
 import Edda.Spec (
   Success,
+  Created,
   BadRequest,
   NotFound,
+  Conflict,
   TypedResponse,
   RouteSchema,
   Schema,
   SchemaFor,
+  JsonContract,
+  JsonDecoderContract,
   OpenApiInfo,
   route,
   responds,
-  responds_success_json,
+  responds_success_json_contract,
   path_param,
   performed_by,
   as_route,
-  ok,
+  ok_json,
   text_response,
   plain_text,
   describe,
   int_schema,
   string_schema,
-  array_of,
+  array_contract,
+  named_json_contract_for,
+  named_json_decoder_contract_for,
+  endpoint,
+  no_body,
+  json_input,
+  returns_json,
+  returns_error_json,
+  handled_by,
+  handled_by_result_json,
+  operation_id,
+  summary,
+  tag,
   to_openapi,
   scalar_handler
 )
 import SagaHttp.Http (Response, ResponseBody)
-import SagaJson.Encode as Encode
+import SagaJson as J
+import SagaJson.Decode
+import SagaJson.Decode (FromJson)
+import SagaJson.Encode
 import SagaJson.Encode (ToJson)
 
 # A sample response shape. JSON encoding and OpenAPI schemas are explicit now:
@@ -43,46 +61,96 @@ record User {
   name: String,
 } deriving (Debug)
 
+record CreateUser {
+  name: String,
+} deriving (Debug)
+
+record CreateUserProblem {
+  message: String,
+} deriving (Debug)
+
 impl ToJson for User {
-  to_json u =
-    Encode.object [
-      ("id", to_json u.id),
-      ("name", to_json u.name),
-    ]
+  to_json u = Encode.object [("id", to_json u.id), ("name", to_json u.name)]
+}
+
+impl ToJson for CreateUserProblem {
+  to_json p = Encode.object [("message", to_json p.message)]
+}
+
+impl FromJson for CreateUser needs {Fail J.Error} {
+  from_json j = CreateUser { name: Decode.at "name" Decode.string j }
 }
 
 fun user_schema : SchemaFor User
-user_schema =
-  build Schema User {
-    id: int_schema,
-    name: string_schema,
-  }
+user_schema = build Schema User { id: int_schema, name: string_schema }
+
+fun user_contract : JsonContract User
+user_contract = named_json_contract_for "User" user_schema
+
+fun create_user_schema : SchemaFor CreateUser
+create_user_schema = build Schema CreateUser { name: string_schema }
+
+fun create_user_contract : JsonDecoderContract CreateUser
+create_user_contract =
+  named_json_decoder_contract_for "CreateUser" create_user_schema
+
+fun create_user_problem_schema : SchemaFor CreateUserProblem
+create_user_problem_schema =
+  build Schema CreateUserProblem { message: string_schema }
+
+fun create_user_problem_contract : JsonContract CreateUserProblem
+create_user_problem_contract =
+  named_json_contract_for "CreateUserProblem" create_user_problem_schema
 
 fun show_user : Request -> TypedResponse User
 show_user req = case param "id" req {
   Nothing -> text_response BadRequest "missing id"
-  Just id -> ok (User { id: 1, name: $"User {id}" })
+  Just id -> ok_json user_contract (User { id: 1, name: $"User {id}" })
 }
 
-fun list_users : Request -> TypedResponse (List User)
-list_users _ = ok [User { id: 1, name: "Alice" }, User { id: 2, name: "Bob" }]
+fun create_user : Request -> CreateUser -> Result User CreateUserProblem
+create_user _ input =
+  if input.name
+    == "taken" then Err (CreateUserProblem { message: "user already exists" })
+  else Ok (User { id: 3, name: input.name })
+
+fun list_users : Request -> Unit -> List User
+list_users _ _ = [User { id: 1, name: "Alice" }, User { id: 2, name: "Bob" }]
 
 fun list_users_spec : RouteSchema
 list_users_spec =
-  route GET "/users"
-  |> responds_success_json Success (array_of user_schema) "All users"
-  |> performed_by list_users
+  endpoint GET "/users"
+  |> no_body
+  |> returns_json Success (array_contract user_contract) "All users"
+  |> handled_by list_users
+  |> operation_id "listUsers"
+  |> summary "List users"
+  |> tag "Users"
+
+fun create_user_spec : RouteSchema
+create_user_spec =
+  endpoint POST "/users"
+  |> json_input create_user_contract "User fields"
+  |> returns_json Created user_contract "Created user"
+  |> returns_error_json Conflict create_user_problem_contract "User already exists"
+  |> handled_by_result_json create_user
+  |> operation_id "createUser"
+  |> summary "Create a user"
+  |> tag "Users"
 
 fun show_user_spec : RouteSchema
 show_user_spec =
   route GET "/users/:id"
   |> path_param "id" "The user's id"
-  |> responds_success_json Success user_schema "The user"
+  |> responds_success_json_contract Success user_contract "The user"
   |> responds NotFound (plain_text |> describe "User does not exist")
   |> performed_by show_user
+  |> operation_id "showUser"
+  |> summary "Show a user"
+  |> tag "Users"
 
 pub fun route_specs : List RouteSchema
-route_specs = [list_users_spec, show_user_spec]
+route_specs = [list_users_spec, create_user_spec, show_user_spec]
 
 fun openapi_handler : Request -> Response
 openapi_handler _ = {
@@ -101,5 +169,6 @@ app req =
     Edda.route GET "/openapi.json" openapi_handler,
     Edda.route GET "/docs" (scalar_handler "/spec/openapi.json"),
     as_route list_users_spec,
+    as_route create_user_spec,
     as_route show_user_spec,
   ] req

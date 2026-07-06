@@ -657,24 +657,23 @@ origins, Edda echoes the request origin instead of emitting `*`.
 
 ## Endpoint specs and OpenAPI
 
-`Edda.Spec` is an experimental sidecar, not the future primary routing API.
-The primary API remains the small function-combinator surface in `Edda`:
-`route`, `choose`, `group`, and `mount`.
+`Edda.Spec` is the optional route-contract layer for JSON APIs that want
+OpenAPI output. The primary API remains the small function-combinator surface in
+`Edda`: `route`, `choose`, `group`, and `mount`.
 
-The reason to keep `Edda.Spec` in-tree for now is practical: it lets us
-prototype type-driven route contracts against the real router and explore
-whether one route definition can serve both dispatch and OpenAPI generation.
-That experiment may eventually become a separate package, stay as an optional
-sidecar module, or feed improvements back into the core API. Until then, app
-authors should treat it as exploratory and write ordinary routes for the stable
-path.
+The reason to keep `Edda.Spec` separate is practical: ordinary Edda routes
+should stay lightweight, while spec-owned routes can opt into explicit
+schema/encoder/decoder witnesses and OpenAPI metadata. The strict JSON endpoint
+adapter is the recommended path for documented JSON APIs; the looser
+`RouteBuilder` path remains available as an escape hatch while we finish
+modeling non-JSON and multi-status cases.
 
 The typed response promise should stay honest. Plain `responds` is metadata
 only; it records a status/content pair but does not prove the handler returns
-that shape. Typed helpers such as `responds_success_json` now take an explicit
-`SchemaFor a` witness, and `performed_by` unifies that same `a` with the
-handler's `TypedResponse a`, so that specific path keeps schema and handler
-return type coupled.
+that shape. Typed helpers such as `responds_success_json_contract` now take an
+explicit `JsonContract a` witness, and `performed_by` unifies that same `a`
+with the handler's `TypedResponse a`, so that specific path keeps schema and
+handler return type coupled.
 
 Schemas are explicit now that Saga no longer has `Generic`, user-defined
 derives, fundeps, or `Symbol`. The preferred object path mirrors Kraken's typed
@@ -687,9 +686,135 @@ user_schema =
 ```
 
 This checks field count and field types against the record constructor. It does
-not prove that a hand-written `ToJson` impl emits the exact same wire shape, so
-that remains a documentation/testing concern. `schema_for raw_json_schema`
-exists as an assertion-style escape hatch for unusual schemas, but it can lie.
+not itself encode values. The normal path is to pair the schema with the type's
+hand-written `ToJson` impl:
+
+```saga
+fun user_contract : JsonContract User
+user_contract = json_contract_for user_schema
+
+route GET "/users/:id"
+|> responds_success_json_contract Success user_contract "The user"
+|> performed_by show_user
+```
+
+Handlers can then use `ok_json user_contract user`, so the OpenAPI schema and
+runtime encoder are tied to the same type witness. `json_contract schema
+custom_encoder` remains available for route-local or versioned encoders. This
+still does not prove the encoder exactly matches the schema, and in this loose
+helper style it does not force the handler to use the same contract value it
+documented.
+`schema_for raw_json_schema` exists as an assertion-style escape hatch for
+unusual schemas, but it can lie.
+
+Named contracts are the normal OpenAPI path:
+
+```saga
+fun user_contract : JsonContract User
+user_contract = named_json_contract_for "User" user_schema
+```
+
+Named schemas are emitted once under `components.schemas`, and operation bodies
+or responses refer to them with `$ref`. Anonymous contracts still inline their
+schema, which keeps one-off response shapes lightweight.
+
+Request bodies use a sibling decoder witness rather than overloading
+`JsonContract`. That keeps response-only DTOs from needing `FromJson`:
+
+```saga
+fun create_user_contract : JsonDecoderContract CreateUser
+create_user_contract = named_json_decoder_contract_for "CreateUser" create_user_schema
+
+route POST "/users"
+|> json_body_contract create_user_contract "User fields"
+|> responds_success_json_contract Created user_contract "Created user"
+|> performed_by create_user
+```
+
+Handlers can decode with `body_json_contract create_user_contract req`, so the
+documented request schema and runtime decoder are tied to the same request body
+type. As with responses, the compiler checks the type witness and the
+`FromJson` impl, not semantic equality between decoder behavior and schema
+metadata.
+
+The stricter experiment is a JSON-in / JSON-out endpoint adapter:
+
+```saga
+fun create_user : Request -> CreateUser -> User
+create_user _ input =
+  User { id: 3, name: input.name }
+
+endpoint POST "/users"
+|> json_input create_user_contract "User fields"
+|> returns_json Created user_contract "Created user"
+|> handled_by create_user
+```
+
+This still produces a normal `RouteSchema`, so `as_route` hands matching,
+`choose`, `group`, middleware, and HEAD/OPTIONS behavior back to Edda's router.
+The spec layer only owns the adapter between `Request` and the domain handler:
+decode with the stored endpoint input, call the handler, then encode with the
+stored response contract. Endpoint input can currently be either no body
+(`no_body`, passed to the handler as `()`) or one JSON body
+(`json_input`). That solves same-contract usage for the happy JSON path
+because the handler returns `User`, not `TypedResponse User`, and never chooses
+a response contract itself.
+
+Spec-owned JSON endpoints automatically document a plain-text `400` response
+for body decode failures because their runtime adapter already maps those
+failures through `body_error_response`. If the endpoint declares `BadRequest`
+with `responds_with`, that explicit metadata wins.
+
+`returns_error_json` plus `handled_by_result_json` lets domain handlers return
+`Result output err` where successful outputs are encoded by the stored success
+contract and errors are encoded by the stored error contract. That ties the
+documented error schema and runtime error encoder to the same value for the
+common one-status JSON error case.
+
+`handled_by_result` remains the escape hatch for domain errors that need custom
+or multi-status `Response` mapping. In that looser form, extra response
+metadata is declared with `responds_with`, but the compiler does not prove that
+the mapper returns one of those documented shapes.
+
+Route-level OpenAPI operation metadata is attached after the route is built:
+
+```saga
+endpoint GET "/users"
+|> no_body
+|> returns_json Success users_contract "All users"
+|> handled_by list_users
+|> operation_id "listUsers"
+|> summary "List users"
+|> tag "Users"
+```
+
+These helpers modify `RouteSchema`, so they work for both the stricter endpoint
+adapter and the looser `route ... |> performed_by ...` builder. They do not
+affect runtime dispatch; they only enrich OpenAPI output.
+
+Operation-level header metadata follows the same pattern:
+
+```saga
+endpoint GET "/users"
+|> no_body
+|> returns_json Success users_contract "All users"
+|> handled_by list_users
+|> requires_header "Authorization" string_schema "Bearer token"
+|> optional_header "If-None-Match" string_schema "Cache validator"
+|> returns_header "ETag" string_schema "Entity tag"
+```
+
+Request headers emit OpenAPI header parameters. Response headers are attached
+to documented response statuses with `returns_header`, `response_header`, or
+`responds_with_header`. This is documentation only; validation should be an
+explicit later wrapper rather than a side effect of declaring metadata.
+
+Current limits before calling this fully stable: it only covers no-body or one
+JSON request body and one JSON success response, and it does not yet strongly
+model app errors,
+alternate typed statuses, redirects, empty responses, streaming, files, or
+WebSockets. Keep the looser `RouteBuilder` path for those edge cases while the
+stricter endpoint adapter proves itself.
 
 ## Open questions
 

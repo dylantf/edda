@@ -18,8 +18,11 @@ exercise the public Edda API without starting a server.
   changing `.saga` files.
 - `saga build`: compile the library, docs examples, and demo binary. Run this
   before submitting changes.
-- `saga test`: run the `Std.Test` suite in `tests/`. Use this for router,
-  request parser, and response helper regressions.
+- `saga test`: run the fast `Std.Test` suite in `tests/unit/`. Use this for
+  router, request parser, and response helper regressions.
+- `cd e2e && saga test`: run the standalone socket-binding end-to-end project.
+  These tests start local servers and may need explicit localhost bind
+  permission in sandboxed environments.
 - `saga docs --output ./docs/reference`: regenerate API reference docs from
   `#@` source comments. Do not edit generated reference files by hand.
 - `saga run`: run `src/Main.saga`, which starts the demo server defined in

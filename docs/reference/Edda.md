@@ -8,6 +8,6 @@ This barrel re-exports the common application surface: app startup,
 request/response helpers, routing, static files, middleware wrappers, and
 security headers. Most applications can import from `Edda` directly.
 
-`Edda.Spec` is intentionally separate because it is an experimental sidecar
-for OpenAPI-style route contracts, not the primary routing API.
+`Edda.Spec` is intentionally separate because OpenAPI-style route contracts
+are optional; the primary routing API stays small and direct.
 

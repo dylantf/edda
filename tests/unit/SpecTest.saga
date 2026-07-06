@@ -1,0 +1,340 @@
+module SpecTest
+
+import Std.BitString
+import Std.Fail (Fail)
+import Std.String
+import Std.Test (Testing, describe, test, assert_eq, assert_true)
+import Edda (Request, GET, POST, OriginTarget)
+import Edda.Json (BodyError)
+import Edda.Spec
+import Edda.Spec (
+  Success,
+  Created,
+  BadRequest,
+  Conflict,
+  TypedResponse,
+  Schema,
+  SchemaFor,
+  JsonContract,
+  JsonDecoderContract,
+  OpenApiInfo,
+  route,
+  responds_success_json_contract,
+  json_body_contract,
+  performed_by,
+  ok_json,
+  int_schema,
+  string_schema,
+  array_contract,
+  named_json_contract_for,
+  named_json_decoder_contract_for,
+  endpoint,
+  no_body,
+  json_input,
+  returns_json,
+  responds_with,
+  returns_error_json,
+  handled_by,
+  handled_by_result,
+  handled_by_result_json,
+  operation_id,
+  summary,
+  description,
+  tag,
+  requires_header,
+  optional_header,
+  returns_header,
+  responds_with_header,
+  body_json_contract,
+  plain_text,
+  to_openapi
+)
+import SagaHttp.Http
+import SagaJson as J
+import SagaJson.Decode
+import SagaJson.Decode (FromJson)
+import SagaJson.Encode
+import SagaJson.Encode (ToJson)
+
+record SpecUser {
+  id: Int,
+  name: String,
+} deriving (Debug)
+
+record SpecCreateUser {
+  name: String,
+} deriving (Debug, Eq)
+
+type SpecCreateError = DuplicateUser deriving (Debug, Eq)
+
+record SpecCreateProblem {
+  message: String,
+} deriving (Debug, Eq)
+
+impl ToJson for SpecUser {
+  to_json u = Encode.object [("id", to_json u.id), ("name", to_json u.name)]
+}
+
+impl ToJson for SpecCreateProblem {
+  to_json p = Encode.object [("message", to_json p.message)]
+}
+
+impl FromJson for SpecCreateUser needs {Fail J.Error} {
+  from_json j = SpecCreateUser { name: Decode.at "name" Decode.string j }
+}
+
+fun spec_user_schema : SchemaFor SpecUser
+spec_user_schema = build Schema SpecUser { id: int_schema, name: string_schema }
+
+fun spec_user_contract : JsonContract SpecUser
+spec_user_contract = named_json_contract_for "SpecUser" spec_user_schema
+
+fun spec_create_user_schema : SchemaFor SpecCreateUser
+spec_create_user_schema = build Schema SpecCreateUser { name: string_schema }
+
+fun spec_create_user_contract : JsonDecoderContract SpecCreateUser
+spec_create_user_contract =
+  named_json_decoder_contract_for "SpecCreateUser" spec_create_user_schema
+
+fun spec_create_problem_schema : SchemaFor SpecCreateProblem
+spec_create_problem_schema =
+  build Schema SpecCreateProblem { message: string_schema }
+
+fun spec_create_problem_contract : JsonContract SpecCreateProblem
+spec_create_problem_contract =
+  named_json_contract_for "SpecCreateProblem" spec_create_problem_schema
+
+fun list_handler : Request -> TypedResponse (List SpecUser)
+list_handler _ =
+  ok_json (array_contract spec_user_contract) [SpecUser { id: 1, name: "Ada" }]
+
+fun body_text : TypedResponse a -> String
+body_text typed = case typed {
+  TypedResponse resp -> case resp.body {
+    Http.Buffered text -> text
+    _ -> "<<non-text response>>"
+  }
+}
+
+fun response_body_text : Http.Response -> String
+response_body_text resp = case resp.body {
+  Http.Buffered text -> text
+  _ -> "<<non-text response>>"
+}
+
+fun req_with_body : String -> Request
+req_with_body body = Request {
+  method: POST,
+  path: "/spec-users",
+  target: OriginTarget "/spec-users" Nothing,
+  version: Http.Http1_1,
+  peer: ("", 0),
+  original_url: "/spec-users",
+  original_path: "/spec-users",
+  scheme: Nothing,
+  host: Nothing,
+  hostname: Nothing,
+  port: Nothing,
+  query: Nothing,
+  matches: [],
+  params: [],
+  headers: [("Content-Type", "application/json")],
+  body: Just (BitString.from_string body),
+}
+
+fun map_create_error : SpecCreateError -> Http.Response
+map_create_error err = case err {
+  DuplicateUser -> Http.text 409 "duplicate user"
+}
+
+pub fun tests : Unit -> Unit needs {Testing}
+tests () = {
+  describe "Edda.Spec" (fun () -> {
+    test "JSON contracts render OpenAPI response schemas" (fun () -> {
+      let schema =
+        route GET "/spec-users"
+        |> responds_success_json_contract Success (array_contract spec_user_contract) "Users"
+        |> performed_by list_handler
+      let doc =
+        to_openapi (OpenApiInfo {
+          title: "Spec Test",
+          version: "0.1.0",
+        }) [schema]
+      assert_true (String.contains "\"/spec-users\"" doc)
+      assert_true (String.contains "\"type\":\"array\"" doc)
+      assert_true (String.contains "\"$ref\":\"#/components/schemas/SpecUser\"" doc)
+      assert_true (String.contains "\"components\"" doc)
+      assert_true (String.contains "\"SpecUser\"" doc)
+      assert_true (String.contains "\"id\":{\"type\":\"integer\"}" doc)
+      assert_true (String.contains "\"name\":{\"type\":\"string\"}" doc)
+    })
+
+    test "JSON decoder contracts render OpenAPI request body schemas" (fun () -> {
+      let schema =
+        route POST "/spec-users"
+        |> json_body_contract spec_create_user_contract "User fields"
+        |> responds_success_json_contract Created spec_user_contract "Created user"
+        |> performed_by (fun _ ->
+          ok_json spec_user_contract (SpecUser { id: 1, name: "Ada" }))
+      let doc =
+        to_openapi (OpenApiInfo {
+          title: "Spec Test",
+          version: "0.1.0",
+        }) [schema]
+      assert_true (String.contains "\"requestBody\"" doc)
+      assert_true (String.contains "\"$ref\":\"#/components/schemas/SpecCreateUser\"" doc)
+      assert_true (String.contains "\"SpecCreateUser\"" doc)
+      assert_true (String.contains "\"description\":\"User fields\"" doc)
+      assert_true (String.contains "\"name\":{\"type\":\"string\"}" doc)
+    })
+
+    test "ok_json encodes through the explicit contract" (fun () -> {
+      let body =
+        body_text (ok_json spec_user_contract (SpecUser {
+          id: 7,
+          name: "Grace",
+        }))
+      assert_eq body "{\"id\":7,\"name\":\"Grace\"}"
+    })
+
+    test "handled_by adapts decoded input and contract-encoded output" (fun () -> {
+      let schema =
+        endpoint POST "/spec-users"
+        |> json_input spec_create_user_contract "User fields"
+        |> returns_json Created spec_user_contract "Created user"
+        |> handled_by (fun _ input -> SpecUser { id: 9, name: input.name })
+      let resp = schema.action (req_with_body "{\"name\":\"Mina\"}")
+      let doc =
+        to_openapi (OpenApiInfo {
+          title: "Spec Test",
+          version: "0.1.0",
+        }) [schema]
+      assert_eq resp.status 201
+      assert_eq (response_body_text resp) "{\"id\":9,\"name\":\"Mina\"}"
+      assert_true (String.contains "\"400\"" doc)
+      assert_true (String.contains "\"description\":\"Invalid request body\"" doc)
+    })
+
+    test "handled_by supports endpoints without request bodies" (fun () -> {
+      let schema =
+        endpoint GET "/spec-users"
+        |> no_body
+        |> returns_json Success (array_contract spec_user_contract) "Users"
+        |> handled_by (fun _ _ -> [SpecUser { id: 1, name: "Ada" }])
+        |> operation_id "listSpecUsers"
+        |> summary "List spec users"
+        |> description "Returns the users used by the spec tests."
+        |> tag "Users"
+      let resp = schema.action (req_with_body "")
+      let doc =
+        to_openapi (OpenApiInfo {
+          title: "Spec Test",
+          version: "0.1.0",
+        }) [schema]
+      assert_eq resp.status 200
+      assert_eq (response_body_text resp) "[{\"id\":1,\"name\":\"Ada\"}]"
+      assert_true (String.contains "\"200\"" doc)
+      assert_true (not (String.contains "\"requestBody\"" doc))
+      assert_true (not (String.contains "\"400\"" doc))
+      assert_true (String.contains "\"operationId\":\"listSpecUsers\"" doc)
+      assert_true (String.contains "\"summary\":\"List spec users\"" doc)
+      assert_true (String.contains "\"tags\":[\"Users\"]" doc)
+    })
+
+    test "explicit bad request metadata overrides the default decode response" (fun () -> {
+      let schema =
+        endpoint POST "/spec-users"
+        |> json_input spec_create_user_contract "User fields"
+        |> returns_json Created spec_user_contract "Created user"
+        |> responds_with BadRequest (plain_text
+        |> Spec.describe "Custom bad request")
+        |> handled_by (fun _ input -> SpecUser { id: 9, name: input.name })
+      let doc =
+        to_openapi (OpenApiInfo {
+          title: "Spec Test",
+          version: "0.1.0",
+        }) [schema]
+      assert_true (String.contains "\"400\"" doc)
+      assert_true (String.contains "\"description\":\"Custom bad request\"" doc)
+      assert_true (not (String.contains "\"description\":\"Invalid request body\"" doc))
+    })
+
+    test "handled_by_result maps app errors after contract decoding" (fun () -> {
+      let schema =
+        endpoint POST "/spec-users"
+        |> json_input spec_create_user_contract "User fields"
+        |> returns_json Created spec_user_contract "Created user"
+        |> responds_with Conflict (plain_text |> Spec.describe "Duplicate user")
+        |> handled_by_result map_create_error (fun _ input ->
+          if input.name == "Mina" then Err DuplicateUser
+          else Ok (SpecUser { id: 9, name: input.name }))
+      let resp = schema.action (req_with_body "{\"name\":\"Mina\"}")
+      let doc =
+        to_openapi (OpenApiInfo {
+          title: "Spec Test",
+          version: "0.1.0",
+        }) [schema]
+      assert_eq resp.status 409
+      assert_eq (response_body_text resp) "duplicate user"
+      assert_true (String.contains "\"409\"" doc)
+      assert_true (String.contains "\"description\":\"Duplicate user\"" doc)
+    })
+
+    test "handled_by_result_json encodes typed app errors through a contract" (fun () -> {
+      let schema =
+        endpoint POST "/spec-users"
+        |> json_input spec_create_user_contract "User fields"
+        |> returns_json Created spec_user_contract "Created user"
+        |> returns_error_json Conflict spec_create_problem_contract "Duplicate user"
+        |> handled_by_result_json (fun _ input ->
+          if input.name
+            == "Mina" then Err (SpecCreateProblem { message: "duplicate user" })
+          else Ok (SpecUser { id: 9, name: input.name }))
+      let resp = schema.action (req_with_body "{\"name\":\"Mina\"}")
+      let doc =
+        to_openapi (OpenApiInfo {
+          title: "Spec Test",
+          version: "0.1.0",
+        }) [schema]
+      assert_eq resp.status 409
+      assert_eq (response_body_text resp) "{\"message\":\"duplicate user\"}"
+      assert_true (String.contains "\"409\"" doc)
+      assert_true (String.contains "\"$ref\":\"#/components/schemas/SpecCreateProblem\"" doc)
+      assert_true (String.contains "\"description\":\"Duplicate user\"" doc)
+    })
+
+    test "operation header metadata renders request and response headers" (fun () -> {
+      let schema =
+        endpoint GET "/spec-users"
+        |> no_body
+        |> returns_json Success (array_contract spec_user_contract) "Users"
+        |> responds_with Conflict (plain_text |> Spec.describe "Duplicate user")
+        |> handled_by (fun _ _ -> [SpecUser { id: 1, name: "Ada" }])
+        |> requires_header "Authorization" string_schema "Bearer token"
+        |> optional_header "If-None-Match" string_schema "Cache validator"
+        |> returns_header "ETag" string_schema "Entity tag"
+        |> responds_with_header Conflict "Retry-After" int_schema "Retry delay"
+      let doc =
+        to_openapi (OpenApiInfo {
+          title: "Spec Test",
+          version: "0.1.0",
+        }) [schema]
+      assert_true (String.contains "\"name\":\"Authorization\"" doc)
+      assert_true (String.contains "\"in\":\"header\"" doc)
+      assert_true (String.contains "\"required\":true" doc)
+      assert_true (String.contains "\"name\":\"If-None-Match\"" doc)
+      assert_true (String.contains "\"required\":false" doc)
+      assert_true (String.contains "\"headers\":{\"ETag\"" doc)
+      assert_true (String.contains "\"Retry-After\"" doc)
+      assert_true (String.contains "\"schema\":{\"type\":\"integer\"}" doc)
+    })
+
+    test "body_json_contract decodes through the explicit decoder contract" (fun () -> {
+      let req = req_with_body "{\"name\":\"Grace\"}"
+      case (body_json_contract spec_create_user_contract req : Result SpecCreateUser BodyError) {
+        Ok input -> assert_eq input (SpecCreateUser { name: "Grace" })
+        Err _ -> assert_eq True False
+      }
+    })
+  })
+}

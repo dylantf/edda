@@ -31,6 +31,12 @@
       "group": "guide"
     },
     {
+      "slug": "openapi",
+      "title": "OpenAPI specs",
+      "description": "Build typed JSON endpoint contracts that also generate OpenAPI.",
+      "group": "guide"
+    },
+    {
       "slug": "forms-cookies-static",
       "title": "Forms, cookies, and static files",
       "description": "URL-encoded and multipart bodies, cookie helpers, signed cookies, and static file helpers.",

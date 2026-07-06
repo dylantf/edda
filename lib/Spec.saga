@@ -1,38 +1,28 @@
-#@ Experimental sidecar for endpoint specifications and OpenAPI output.
+#@ Optional endpoint specification and OpenAPI output helpers.
 #@
 #@ The core router API is still `Edda.route`, `choose`, `group`, and `mount`;
-#@ this module is a prototype for type-driven route contracts that can also
-#@ emit OpenAPI.
+#@ this module builds typed route contracts that can also emit OpenAPI.
 #@
 #@ The builder produces a `RouteSchema`, which the router consumes for dispatch
 #@ and a spec generator consumes for OpenAPI emission. One definition, two
 #@ extractors, no runtime overhead on the dispatch path.
 #@
-#@ Status: experimental sidecar. It lives in-tree so it can evolve against real
-#@ Edda internals, but it is not the future primary route API yet. Schemas are
-#@ explicit `SchemaFor a` witnesses; the builder mechanics and type-check at
-#@ `performed_by` are the part worth pinning down first.
+#@ Schemas are explicit `SchemaFor a` witnesses. `JsonContract a` pairs a schema
+#@ with an encoder for responses, and `JsonDecoderContract a` pairs a schema
+#@ with a decoder for request bodies.
 module Edda.Spec
 
+import Std.BitString
 import Std.List
 import Std.String
-import Edda (
-  Request,
-  Method,
-  GET,
-  POST,
-  PUT,
-  DELETE,
-  PATCH,
-  OPTIONS,
-  HEAD,
-  CustomMethod,
-  Skip
-)
+import Edda (Request, Method, CustomMethod, Skip)
 import Edda as E
 import Edda.Json as EJ
 import SagaHttp.Http (Response, ResponseBody, text)
+import SagaJson as J
 import SagaJson (Json)
+import SagaJson.Decode
+import SagaJson.Decode (FromJson)
 import SagaJson.Encode (ToJson)
 import SagaJson.Encode as JE
 
@@ -75,8 +65,9 @@ status_code (Other n) = n
 # `Action` is the collapsed shape stored in `RouteSchema` and handed to
 # `choose`. `TypedAction a` is the builder-time shape; the phantom `a`
 # is the handler's success-response body type. It is checked at
-# `performed_by`; only typed metadata helpers such as `responds_success_json`
-# accept spec metadata pinned to that same type.
+# `performed_by`; typed metadata helpers such as
+# `responds_success_json_contract` accept spec metadata pinned to that same
+# type.
 # ---------------------------------------------------------------------------
 
 pub type alias Action = Request -> Response
@@ -99,13 +90,12 @@ pub type TypedResponse a = TypedResponse Response
 pub fun untyped : Response -> TypedResponse a
 untyped resp = TypedResponse resp
 
-# Success response: JSON-encoded, status 200. The most common return.
-# The body's type must match the declared success type, which the
-# compiler enforces via the phantom on `TypedResponse a`.
+# Success response: JSON-encoded through `ToJson`, status 200. This is a
+# convenience bridge; prefer `ok_json` when the route has a `JsonContract`.
 pub fun ok : a -> TypedResponse a where {a: ToJson}
 ok value = TypedResponse (EJ.json 200 value)
 
-# JSON response at a custom status (e.g. 201 Created for POST routes).
+# JSON response through `ToJson` at a custom status.
 pub fun ok_status : Status -> a -> TypedResponse a where {a: ToJson}
 ok_status s value = TypedResponse (EJ.json (status_code s) value)
 
@@ -133,6 +123,7 @@ pub type JsonSchema =
   | ArraySchema JsonSchema
   | ObjectSchema (List (String, JsonSchema)) (List String)
   | NullableSchema JsonSchema
+  | ComponentSchema String JsonSchema
 
 # A phantom-typed schema witness. The wrapped `JsonSchema` is what OpenAPI
 # emission consumes; the phantom `a` is what route builders type-check against.
@@ -147,6 +138,130 @@ schema_for schema = SchemaFor schema
 pub fun schema_json : SchemaFor a -> JsonSchema
 schema_json schema = case schema {
   SchemaFor raw -> raw
+}
+
+#@ Wrap a schema with an OpenAPI component name. Named schemas render as `$ref`
+#@ at use sites and are emitted under `components.schemas`.
+pub fun named_schema : String -> SchemaFor a -> SchemaFor a
+named_schema name schema = SchemaFor (ComponentSchema name (schema_json schema))
+
+# A JSON contract is the explicit witness for a Saga type's wire shape. The
+# schema feeds OpenAPI; the encoder feeds runtime responses. This keeps the
+# documented JSON shape and the response helper attached to the same value,
+# without compiler reflection or Generic-derived code.
+pub record JsonContract a {
+  schema: SchemaFor a,
+  encode: a -> Json,
+}
+
+# Build a contract from an explicit schema and encoder.
+pub fun json_contract : SchemaFor a -> (a -> Json) -> JsonContract a
+json_contract schema encoder = JsonContract { schema: schema, encode: encoder }
+
+#@ Build a named JSON contract from an explicit schema and encoder.
+pub fun named_json_contract :
+  String -> SchemaFor a -> (a -> Json) -> JsonContract a
+named_json_contract name schema encoder =
+  json_contract (named_schema name schema) encoder
+
+# Bridge for types that already have a hand-written `ToJson` impl. This is
+# convenient during migration, but fully explicit contracts can pass their
+# encoder directly to `json_contract`.
+pub fun json_contract_for : SchemaFor a -> JsonContract a where {a: ToJson}
+json_contract_for schema = json_contract schema JE.encode
+
+#@ Bridge for named response contracts backed by a hand-written `ToJson` impl.
+pub fun named_json_contract_for : String -> SchemaFor a -> JsonContract a
+  where {a: ToJson}
+named_json_contract_for name schema = named_json_contract name schema JE.encode
+
+pub fun array_contract : JsonContract a -> JsonContract (List a)
+array_contract inner =
+  json_contract (array_of inner.schema) (JE.list_of inner.encode)
+
+pub fun nullable_contract : JsonContract a -> JsonContract (Maybe a)
+nullable_contract inner =
+  json_contract (nullable_of inner.schema) (JE.nullable inner.encode)
+
+pub fun contract_schema : JsonContract a -> SchemaFor a
+contract_schema contract = contract.schema
+
+pub fun contract_schema_json : JsonContract a -> JsonSchema
+contract_schema_json contract = schema_json contract.schema
+
+pub fun contract_encode : JsonContract a -> a -> Json
+contract_encode contract value = contract.encode value
+
+pub fun json_response : Int -> JsonContract a -> a -> Response
+json_response status contract value = Response {
+  status: status,
+  headers: [("Content-Type", "application/json")],
+  body: Buffered (JE.render (contract_encode contract value)),
+}
+
+pub fun ok_json : JsonContract a -> a -> TypedResponse a
+ok_json contract value = TypedResponse (json_response 200 contract value)
+
+pub fun ok_json_status : Status -> JsonContract a -> a -> TypedResponse a
+ok_json_status status contract value =
+  TypedResponse (json_response (status_code status) contract value)
+
+# A JSON decoder contract is the request-body half of the explicit witness
+# story. It stays separate from `JsonContract` so response-only DTOs do not need
+# a `FromJson` impl.
+pub record JsonDecoderContract a {
+  schema: SchemaFor a,
+  decode: Json -> Result a J.Error,
+}
+
+pub fun json_decoder_contract :
+  SchemaFor a -> (Json -> Result a J.Error) -> JsonDecoderContract a
+json_decoder_contract schema decoder = JsonDecoderContract {
+  schema: schema,
+  decode: decoder,
+}
+
+#@ Build a named JSON decoder contract from an explicit schema and decoder.
+pub fun named_json_decoder_contract :
+  String -> SchemaFor a -> (Json -> Result a J.Error) -> JsonDecoderContract a
+named_json_decoder_contract name schema decoder =
+  json_decoder_contract (named_schema name schema) decoder
+
+pub fun json_decoder_contract_for : SchemaFor a -> JsonDecoderContract a
+  where {a: FromJson}
+json_decoder_contract_for schema = json_decoder_contract schema Decode.decode
+
+#@ Bridge for named request-body contracts backed by a hand-written `FromJson`
+#@ impl.
+pub fun named_json_decoder_contract_for :
+  String -> SchemaFor a -> JsonDecoderContract a
+  where {a: FromJson}
+named_json_decoder_contract_for name schema =
+  named_json_decoder_contract name schema Decode.decode
+
+pub fun decoder_contract_schema : JsonDecoderContract a -> SchemaFor a
+decoder_contract_schema contract = contract.schema
+
+pub fun decoder_contract_schema_json : JsonDecoderContract a -> JsonSchema
+decoder_contract_schema_json contract = schema_json contract.schema
+
+pub fun contract_decode : JsonDecoderContract a -> Json -> Result a J.Error
+contract_decode contract value = contract.decode value
+
+pub fun body_json_contract :
+  JsonDecoderContract a -> Request -> Result a EJ.BodyError
+body_json_contract contract req = case req.body {
+  Nothing -> Err EJ.NoBody
+  Just bs -> case BitString.to_string bs {
+    Err _ -> Err EJ.NotUtf8
+    Ok s -> case J.parse_string s {
+      Err e -> Err (EJ.JsonError e)
+      Ok value -> case contract_decode contract value {
+        Err e -> Err (EJ.JsonError e)
+        Ok decoded -> Ok decoded
+      }
+    }
+  }
 }
 
 # Primitive typed schemas.
@@ -172,7 +287,8 @@ nullable_of inner = SchemaFor (NullableSchema (schema_json inner))
 # records is `build Schema User { ... }`, which type-checks the field schemas
 # against the record constructor.
 pub fun object_of : List (String, JsonSchema) -> SchemaFor a
-object_of props = SchemaFor (ObjectSchema props (List.map (fun (k, _) -> k) props))
+object_of props =
+  SchemaFor (ObjectSchema props (List.map (fun (k, _) -> k) props))
 
 pub fun optional : String -> SchemaFor a -> SchemaFor a
 optional field schema = case schema_json schema {
@@ -197,22 +313,19 @@ schema_into _constructor = SchemaFor (ObjectSchema [] [])
 
 # Add a field schema to a typed object schema. This is the primitive used by:
 #   build Schema User { id: int_schema, name: string_schema }
-pub fun schema_field : String
-  -> SchemaFor a
-  -> SchemaFor (a -> b)
-  -> SchemaFor b
+pub fun schema_field :
+  String -> SchemaFor a -> SchemaFor (a -> b) -> SchemaFor b
 schema_field name field object = case schema_json object {
   ObjectSchema props required ->
-    SchemaFor (ObjectSchema (
-      List.append props [(name, schema_json field)]
-    ) (List.append required [name]))
+    SchemaFor (ObjectSchema (List.append props [
+      (name, schema_json field),
+    ]) (List.append required [name]))
   _ -> schema_for (schema_json object)
 }
 
 # ---------------------------------------------------------------------------
 # ContentSpec — describes a request body or response payload: content
-# type, optional schema, optional human description. Used by `responds`
-# and `json_body` (next refactor).
+# type, optional schema, optional human description.
 # ---------------------------------------------------------------------------
 
 pub record ContentSpec {
@@ -225,6 +338,20 @@ pub fun json_of : SchemaFor a -> ContentSpec
 json_of s = ContentSpec {
   content_type: "application/json",
   schema: Just (schema_json s),
+  description: Nothing,
+}
+
+pub fun json_contract_content : JsonContract a -> ContentSpec
+json_contract_content contract = ContentSpec {
+  content_type: "application/json",
+  schema: Just (contract_schema_json contract),
+  description: Nothing,
+}
+
+pub fun json_decoder_contract_content : JsonDecoderContract a -> ContentSpec
+json_decoder_contract_content contract = ContentSpec {
+  content_type: "application/json",
+  schema: Just (decoder_contract_schema_json contract),
   description: Nothing,
 }
 
@@ -254,6 +381,19 @@ pub record ParamMeta {
   description: String,
 }
 
+pub record RequestHeaderMeta {
+  name: String,
+  description: String,
+  schema: JsonSchema,
+  required: Bool,
+}
+
+pub record ResponseHeaderMeta {
+  name: String,
+  description: String,
+  schema: JsonSchema,
+}
+
 pub record BodyMeta {
   content_type: String,
   description: String,
@@ -264,6 +404,13 @@ pub record ResponseMeta {
   content_type: String,
   description: Maybe String,
   schema: Maybe JsonSchema,
+  headers: List ResponseHeaderMeta,
+}
+
+pub record EndpointInput input {
+  body: Maybe BodyMeta,
+  decode: Request -> Result input EJ.BodyError,
+  documents_decode_failure: Bool,
 }
 
 # ---------------------------------------------------------------------------
@@ -275,7 +422,12 @@ pub record ResponseMeta {
 pub record RouteSchema {
   method: Method,
   path: String,
+  operation_id: Maybe String,
+  summary: Maybe String,
+  description: Maybe String,
+  tags: List String,
   params: List ParamMeta,
+  request_headers: List RequestHeaderMeta,
   body: Maybe BodyMeta,
   responses: List (Status, ResponseMeta),
   action: Request -> Response,
@@ -298,6 +450,282 @@ pub record RouteBuilder a {
   params: List ParamMeta,
   body: Maybe BodyMeta,
   responses: List (Status, ResponseMeta),
+}
+
+# ---------------------------------------------------------------------------
+# EndpointBuilder — a narrower JSON-in / JSON-out route adapter prototype.
+#
+# Unlike `RouteBuilder`, this builder owns the runtime adapter. The app handler
+# returns a plain output value, and the builder's stored response contract
+# performs the actual encoding. That means the documented response contract and
+# runtime encoder are the same value by construction.
+# ---------------------------------------------------------------------------
+
+pub record EndpointStart {
+  method: Method,
+  path: String,
+  params: List ParamMeta,
+}
+
+pub record EndpointBuilder input {
+  method: Method,
+  path: String,
+  params: List ParamMeta,
+  input: EndpointInput input,
+}
+
+pub record EndpointReady input output {
+  method: Method,
+  path: String,
+  params: List ParamMeta,
+  input: EndpointInput input,
+  response_status: Status,
+  response_contract: JsonContract output,
+  response_description: String,
+  extra_responses: List (Status, ResponseMeta),
+}
+
+pub record EndpointResultReady input output err {
+  ready: EndpointReady input output,
+  error_status: Status,
+  error_contract: JsonContract err,
+}
+
+#@ Start a spec-owned endpoint adapter for a method and path.
+#@
+#@ Pair this with `no_body` or `json_input`, then declare the success
+#@ response with `returns_json` and attach a domain handler with `handled_by` or
+#@ `handled_by_result`.
+pub fun endpoint : Method -> String -> EndpointStart
+endpoint m p = EndpointStart { method: m, path: p, params: [] }
+
+#@ Document a path parameter on an `endpoint`.
+pub fun endpoint_path_param : String -> String -> EndpointStart -> EndpointStart
+endpoint_path_param name desc b =
+  { b | params: ParamMeta { name: name, description: desc } :: b.params }
+
+#@ Declare that an endpoint has no request body.
+#@
+#@ The domain handler receives `()` as its decoded input.
+pub fun no_body : EndpointStart -> EndpointBuilder Unit
+no_body b = EndpointBuilder {
+  method: b.method,
+  path: b.path,
+  params: b.params,
+  input: EndpointInput {
+    body: Nothing,
+    decode: fun _ -> Ok (),
+    documents_decode_failure: False,
+  },
+}
+
+#@ Declare that an endpoint decodes one JSON request body using a decoder
+#@ contract.
+pub fun json_input :
+  JsonDecoderContract input -> String -> EndpointStart -> EndpointBuilder input
+json_input contract desc b = EndpointBuilder {
+  method: b.method,
+  path: b.path,
+  params: b.params,
+  input: EndpointInput {
+    body: Just (BodyMeta {
+      content_type: "application/json",
+      description: desc,
+      schema: Just (decoder_contract_schema_json contract),
+    }),
+    decode: body_json_contract contract,
+    documents_decode_failure: True,
+  },
+}
+
+#@ Declare the successful JSON response for a spec-owned endpoint.
+#@
+#@ The stored response contract is used for both OpenAPI output and runtime
+#@ encoding in `handled_by` / `handled_by_result`.
+pub fun returns_json :
+     Status
+  -> JsonContract output
+  -> String
+  -> EndpointBuilder input
+  -> EndpointReady input output
+returns_json status contract desc b = EndpointReady {
+  method: b.method,
+  path: b.path,
+  params: b.params,
+  input: b.input,
+  response_status: status,
+  response_contract: contract,
+  response_description: desc,
+  extra_responses: [],
+}
+
+#@ Add extra response metadata to a spec-owned endpoint.
+#@
+#@ This documents alternate statuses such as `Conflict` or `NotFound`. Runtime
+#@ behavior for those statuses is still supplied by the handler or error mapper.
+pub fun responds_with :
+     Status
+  -> ContentSpec
+  -> EndpointReady input output
+  -> EndpointReady input output
+responds_with status spec b =
+  { b |
+    extra_responses: (
+      status,
+      ResponseMeta {
+        content_type: spec.content_type,
+        description: spec.description,
+        schema: spec.schema,
+        headers: [],
+      },
+    ) :: b.extra_responses,
+  }
+
+#@ Declare a typed JSON error response for a result-returning endpoint.
+#@
+#@ Pair this with `handled_by_result_json`. The documented error schema and
+#@ runtime error encoder come from the same `JsonContract`.
+pub fun returns_error_json :
+     Status
+  -> JsonContract err
+  -> String
+  -> EndpointReady input output
+  -> EndpointResultReady input output err
+returns_error_json status contract desc b = EndpointResultReady {
+  ready: responds_with status (json_contract_content contract
+  |> describe desc) b,
+  error_status: status,
+  error_contract: contract,
+}
+
+#@ Attach a domain handler to a spec-owned endpoint.
+#@
+#@ Edda decodes the configured endpoint input, calls the handler, then encodes
+#@ the returned output with the configured `JsonContract`.
+pub fun handled_by :
+  (Request -> input -> output) -> EndpointReady input output -> RouteSchema
+handled_by run_endpoint b = RouteSchema {
+  method: b.method,
+  path: b.path,
+  operation_id: Nothing,
+  summary: Nothing,
+  description: Nothing,
+  tags: [],
+  params: List.reverse b.params,
+  request_headers: [],
+  body: b.input.body,
+  responses: endpoint_responses b,
+  action: fun req ->
+    case b.input.decode req {
+      Err e -> EJ.body_error_response e
+      Ok input ->
+        json_response (status_code b.response_status) b.response_contract (run_endpoint req input)
+    },
+}
+
+#@ Attach a domain handler that can return application errors.
+#@
+#@ Successful outputs are still encoded by the endpoint's `JsonContract`.
+#@ Errors are mapped to ordinary `Response` values by caller-provided code.
+pub fun handled_by_result :
+     (err -> Response)
+  -> (Request -> input -> Result output err)
+  -> EndpointReady input output
+  -> RouteSchema
+handled_by_result map_error run_endpoint b = RouteSchema {
+  method: b.method,
+  path: b.path,
+  operation_id: Nothing,
+  summary: Nothing,
+  description: Nothing,
+  tags: [],
+  params: List.reverse b.params,
+  request_headers: [],
+  body: b.input.body,
+  responses: endpoint_responses b,
+  action: fun req ->
+    case b.input.decode req {
+      Err e -> EJ.body_error_response e
+      Ok input -> case run_endpoint req input {
+        Err err -> map_error err
+        Ok output ->
+          json_response (status_code b.response_status) b.response_contract output
+      }
+    },
+}
+
+#@ Attach a domain handler that returns a typed JSON application error.
+#@
+#@ Successful outputs are encoded by the endpoint's success `JsonContract`.
+#@ Errors are encoded by the error `JsonContract` declared with
+#@ `returns_error_json`.
+pub fun handled_by_result_json :
+     (Request -> input -> Result output err)
+  -> EndpointResultReady input output err
+  -> RouteSchema
+handled_by_result_json run_endpoint b = {
+  let ready = b.ready
+  RouteSchema {
+    method: ready.method,
+    path: ready.path,
+    operation_id: Nothing,
+    summary: Nothing,
+    description: Nothing,
+    tags: [],
+    params: List.reverse ready.params,
+    request_headers: [],
+    body: ready.input.body,
+    responses: endpoint_responses ready,
+    action: fun req ->
+      case ready.input.decode req {
+        Err e -> EJ.body_error_response e
+        Ok input -> case run_endpoint req input {
+          Err err ->
+            json_response (status_code b.error_status) b.error_contract err
+          Ok output ->
+            json_response (status_code ready.response_status) ready.response_contract output
+        }
+      },
+  }
+}
+
+fun endpoint_responses :
+  EndpointReady input output -> List (Status, ResponseMeta)
+endpoint_responses b = {
+  let declared =
+    (
+      b.response_status,
+      ResponseMeta {
+        content_type: "application/json",
+        description: Just b.response_description,
+        schema: Just (contract_schema_json b.response_contract),
+        headers: [],
+      },
+    ) :: List.reverse b.extra_responses
+  if b.input.documents_decode_failure then ensure_bad_request_response declared
+  else declared
+}
+
+fun ensure_bad_request_response :
+  List (Status, ResponseMeta) -> List (Status, ResponseMeta)
+ensure_bad_request_response responses =
+  if has_response_status BadRequest responses then responses
+  else List.append responses [(BadRequest, default_bad_request_response)]
+
+fun has_response_status : Status -> List (Status, ResponseMeta) -> Bool
+has_response_status target responses = case responses {
+  [] -> False
+  (status, _) :: rest ->
+    if status == target then True
+    else has_response_status target rest
+}
+
+fun default_bad_request_response : ResponseMeta
+default_bad_request_response = ResponseMeta {
+  content_type: "text/plain",
+  description: Just "Invalid request body",
+  schema: Nothing,
+  headers: [],
 }
 
 # Start a builder for the given method and path.
@@ -328,6 +756,17 @@ json_body schema desc b =
     }),
   }
 
+pub fun json_body_contract :
+  JsonDecoderContract body -> String -> RouteBuilder a -> RouteBuilder a
+json_body_contract contract desc b =
+  { b |
+    body: Just (BodyMeta {
+      content_type: "application/json",
+      description: desc,
+      schema: Just (decoder_contract_schema_json contract),
+    }),
+  }
+
 # Declare a response. Adds spec metadata only; it does not constrain the
 # builder phantom or prove that the handler can produce this shape. Use for
 # error responses, alternates, and hand-written metadata.
@@ -340,6 +779,7 @@ responds status spec b =
         content_type: spec.content_type,
         description: spec.description,
         schema: spec.schema,
+        headers: [],
       },
     ) :: b.responses,
   }
@@ -347,23 +787,34 @@ responds status spec b =
 # Declare the JSON response for the builder's success type. Unlike plain
 # `responds`, this receives a `SchemaFor a`, so `performed_by` later checks the
 # same `a` against the handler's `TypedResponse a`.
-pub fun responds_success_json : Status
-  -> SchemaFor a
-  -> String
-  -> RouteBuilder a
-  -> RouteBuilder a
+pub fun responds_success_json :
+  Status -> SchemaFor a -> String -> RouteBuilder a -> RouteBuilder a
 responds_success_json status schema desc b =
   responds status (json_of schema |> describe desc) b
+
+# Declare the JSON response for the builder's success type using a full
+# contract witness. Prefer this over `responds_success_json` when the route also
+# uses `ok_json`, because the same value documents and encodes the response.
+pub fun responds_success_json_contract :
+  Status -> JsonContract a -> String -> RouteBuilder a -> RouteBuilder a
+responds_success_json_contract status contract desc b =
+  responds status (json_contract_content contract |> describe desc) b
 
 # Terminal step: collapse the builder into a RouteSchema by attaching
 # the action. The compiler unifies the action's return type with the
 # builder's phantom `a`. If typed metadata helpers received `SchemaFor a`, the
 # documented success schema and handler return type stay in sync.
-pub fun performed_by : (Request -> TypedResponse a) -> RouteBuilder a -> RouteSchema
+pub fun performed_by :
+  (Request -> TypedResponse a) -> RouteBuilder a -> RouteSchema
 performed_by typed_action b = RouteSchema {
   method: b.method,
   path: b.path,
+  operation_id: Nothing,
+  summary: Nothing,
+  description: Nothing,
+  tags: [],
   params: List.reverse b.params,
+  request_headers: [],
   body: b.body,
   responses: List.reverse b.responses,
   action: fun req ->
@@ -380,6 +831,98 @@ performed_by typed_action b = RouteSchema {
 # Drop a RouteSchema into Edda's existing `choose` list.
 pub fun as_route : RouteSchema -> Request -> Response needs {Skip}
 as_route schema req = E.route schema.method schema.path schema.action req
+
+#@ Set the OpenAPI `operationId` for a route schema.
+pub fun operation_id : String -> RouteSchema -> RouteSchema
+operation_id id schema = { schema | operation_id: Just id }
+
+#@ Set the OpenAPI summary for a route schema.
+pub fun summary : String -> RouteSchema -> RouteSchema
+summary text schema = { schema | summary: Just text }
+
+#@ Set the OpenAPI description for a route schema.
+pub fun description : String -> RouteSchema -> RouteSchema
+description text schema = { schema | description: Just text }
+
+#@ Add an OpenAPI tag to a route schema.
+pub fun tag : String -> RouteSchema -> RouteSchema
+tag name schema = { schema | tags: List.append schema.tags [name] }
+
+#@ Document a required request header for this operation.
+#@
+#@ This is OpenAPI metadata only; it does not validate requests at runtime.
+pub fun requires_header :
+  String -> SchemaFor a -> String -> RouteSchema -> RouteSchema
+requires_header name schema desc route =
+  add_request_header True name schema desc route
+
+#@ Document an optional request header for this operation.
+#@
+#@ This is OpenAPI metadata only; it does not validate requests at runtime.
+pub fun optional_header :
+  String -> SchemaFor a -> String -> RouteSchema -> RouteSchema
+optional_header name schema desc route =
+  add_request_header False name schema desc route
+
+fun add_request_header :
+  Bool -> String -> SchemaFor a -> String -> RouteSchema -> RouteSchema
+add_request_header required name schema desc route =
+  { route |
+    request_headers: List.append route.request_headers [
+      RequestHeaderMeta {
+        name: name,
+        description: desc,
+        schema: schema_json schema,
+        required: required,
+      },
+    ],
+  }
+
+#@ Document a response header for a specific status.
+#@
+#@ If the route does not document that status yet, this helper leaves the route
+#@ unchanged. Add the response first with `returns_json`, `responds`, or
+#@ `responds_with`.
+pub fun response_header :
+  Status -> String -> SchemaFor a -> String -> RouteSchema -> RouteSchema
+response_header status name schema desc route =
+  { route |
+    responses: add_response_header status (ResponseHeaderMeta {
+      name: name,
+      description: desc,
+      schema: schema_json schema,
+    }) route.responses,
+  }
+
+#@ Document a header on the first documented response, normally the success
+#@ response declared by `returns_json` or `responds_success_json_contract`.
+pub fun returns_header :
+  String -> SchemaFor a -> String -> RouteSchema -> RouteSchema
+returns_header name schema desc route = case route.responses {
+  [] -> route
+  (status, _) :: _ -> response_header status name schema desc route
+}
+
+#@ Alias for `response_header`, useful next to `responds_with`.
+pub fun responds_with_header :
+  Status -> String -> SchemaFor a -> String -> RouteSchema -> RouteSchema
+responds_with_header = response_header
+
+fun add_response_header :
+     Status
+  -> ResponseHeaderMeta
+  -> List (Status, ResponseMeta)
+  -> List (Status, ResponseMeta)
+add_response_header target header responses = case responses {
+  [] -> []
+  (status, meta) :: rest ->
+    if status
+      == target then (
+      status,
+      { meta | headers: List.append meta.headers [header] },
+    ) :: rest
+    else (status, meta) :: add_response_header target header rest
+}
 
 # ---------------------------------------------------------------------------
 # OpenAPI emission — walks a list of RouteSchemas and produces an
@@ -425,6 +968,150 @@ schema_to_json s = case s {
       _ -> schema_to_json inner
     }
   }
+  ComponentSchema name _ ->
+    JE.object [("$ref", JE.string $"#/components/schemas/{name}")]
+}
+
+fun has_component : String -> List (String, JsonSchema) -> Bool
+has_component name components = case components {
+  [] -> False
+  (n, _) :: rest ->
+    if n == name then True
+    else has_component name rest
+}
+
+fun append_component :
+  (String, JsonSchema) -> List (String, JsonSchema) -> List (String, JsonSchema)
+append_component component components = {
+  let (name, _) = component
+  if has_component name components then components
+  else List.append components [component]
+}
+
+fun merge_components :
+     List (String, JsonSchema)
+  -> List (String, JsonSchema)
+  -> List (String, JsonSchema)
+merge_components left right = case right {
+  [] -> left
+  component :: rest -> merge_components (append_component component left) rest
+}
+
+fun collect_prop_components :
+     List (String, JsonSchema)
+  -> List (String, JsonSchema)
+  -> List (String, JsonSchema)
+collect_prop_components found props = case props {
+  [] -> found
+  (_, schema) :: rest ->
+    collect_prop_components (merge_components found (collect_schema_components schema)) rest
+}
+
+fun collect_schema_components : JsonSchema -> List (String, JsonSchema)
+collect_schema_components s = case s {
+  StringSchema -> []
+  IntSchema -> []
+  FloatSchema -> []
+  BoolSchema -> []
+  ArraySchema inner -> collect_schema_components inner
+  ObjectSchema props _ -> collect_prop_components [] props
+  NullableSchema inner -> collect_schema_components inner
+  ComponentSchema name raw ->
+    merge_components [(name, raw)] (collect_schema_components raw)
+}
+
+fun collect_maybe_schema_components :
+  Maybe JsonSchema -> List (String, JsonSchema)
+collect_maybe_schema_components schema = case schema {
+  Nothing -> []
+  Just s -> collect_schema_components s
+}
+
+fun collect_request_header_components :
+  RequestHeaderMeta -> List (String, JsonSchema)
+collect_request_header_components header =
+  collect_schema_components header.schema
+
+fun collect_request_headers_components :
+     List (String, JsonSchema)
+  -> List RequestHeaderMeta
+  -> List (String, JsonSchema)
+collect_request_headers_components found headers = case headers {
+  [] -> found
+  header :: rest ->
+    collect_request_headers_components (merge_components found (collect_request_header_components header)) rest
+}
+
+fun collect_response_header_components :
+  ResponseHeaderMeta -> List (String, JsonSchema)
+collect_response_header_components header =
+  collect_schema_components header.schema
+
+fun collect_response_headers_components :
+     List (String, JsonSchema)
+  -> List ResponseHeaderMeta
+  -> List (String, JsonSchema)
+collect_response_headers_components found headers = case headers {
+  [] -> found
+  header :: rest ->
+    collect_response_headers_components (merge_components found (collect_response_header_components header)) rest
+}
+
+fun collect_body_components : Maybe BodyMeta -> List (String, JsonSchema)
+collect_body_components body = case body {
+  Nothing -> []
+  Just b -> collect_maybe_schema_components b.schema
+}
+
+fun collect_response_components : ResponseMeta -> List (String, JsonSchema)
+collect_response_components meta =
+  collect_response_headers_components (collect_maybe_schema_components meta.schema) meta.headers
+
+fun collect_route_components : RouteSchema -> List (String, JsonSchema)
+collect_route_components route = {
+  let body_components = collect_body_components route.body
+  let header_components =
+    collect_request_headers_components body_components route.request_headers
+  collect_route_response_components header_components route.responses
+}
+
+fun collect_route_response_components :
+     List (String, JsonSchema)
+  -> List (Status, ResponseMeta)
+  -> List (String, JsonSchema)
+collect_route_response_components found responses = case responses {
+  [] -> found
+  (_, meta) :: rest ->
+    collect_route_response_components (merge_components found (collect_response_components meta)) rest
+}
+
+fun collect_components : List RouteSchema -> List (String, JsonSchema)
+collect_components specs = collect_components_loop [] specs
+
+fun collect_components_loop :
+  List (String, JsonSchema) -> List RouteSchema -> List (String, JsonSchema)
+collect_components_loop found specs = case specs {
+  [] -> found
+  route :: rest ->
+    collect_components_loop (merge_components found (collect_route_components route)) rest
+}
+
+fun components_to_json : List (String, JsonSchema) -> Json
+components_to_json components =
+  JE.object [
+    (
+      "schemas",
+      JE.object (List.map (fun (name, schema) -> (
+        name,
+        schema_to_json schema,
+      )) components),
+    ),
+  ]
+
+fun components_field : List RouteSchema -> List (String, Json)
+components_field specs = case collect_components specs {
+  [] -> []
+  components -> [("components", components_to_json components)]
 }
 
 # Convert Edda path syntax (`:id`) to OpenAPI path syntax (`{id}`).
@@ -459,11 +1146,42 @@ param_to_json p =
     ("schema", JE.object [("type", JE.string "string")]),
   ]
 
+fun request_header_to_json : RequestHeaderMeta -> Json
+request_header_to_json h =
+  JE.object [
+    ("name", JE.string h.name),
+    ("in", JE.string "header"),
+    ("required", JE.bool h.required),
+    ("description", JE.string h.description),
+    ("schema", schema_to_json h.schema),
+  ]
+
 fun content_to_json : ResponseMeta -> Json
 content_to_json r = case r.schema {
   Nothing -> JE.object []
   Just s ->
     JE.object [(r.content_type, JE.object [("schema", schema_to_json s)])]
+}
+
+fun response_header_to_json : ResponseHeaderMeta -> Json
+response_header_to_json h =
+  JE.object [
+    ("description", JE.string h.description),
+    ("schema", schema_to_json h.schema),
+  ]
+
+fun response_headers_field : ResponseMeta -> List (String, Json)
+response_headers_field r = case r.headers {
+  [] -> []
+  headers -> [
+    (
+      "headers",
+      JE.object (List.map (fun h -> (
+        h.name,
+        response_header_to_json h,
+      )) headers),
+    ),
+  ]
 }
 
 fun response_meta_to_json : ResponseMeta -> Json
@@ -472,14 +1190,12 @@ response_meta_to_json r = {
     Just d -> d
     Nothing -> ""
   }
-  case r.schema {
-    Nothing -> JE.object [("description", JE.string desc)]
-    Just _ ->
-      JE.object [
-        ("description", JE.string desc),
-        ("content", content_to_json r),
-      ]
+  let base = [("description", JE.string desc)]
+  let content_fields = case r.schema {
+    Nothing -> []
+    Just _ -> [("content", content_to_json r)]
   }
+  JE.object (List.append base (List.append content_fields (response_headers_field r)))
 }
 
 fun body_meta_to_json : BodyMeta -> Json
@@ -496,15 +1212,37 @@ body_meta_to_json b = {
   ]
 }
 
+fun optional_string_field : String -> Maybe String -> List (String, Json)
+optional_string_field name value = case value {
+  Nothing -> []
+  Just text -> [(name, JE.string text)]
+}
+
+fun tags_field : List String -> List (String, Json)
+tags_field tags = case tags {
+  [] -> []
+  _ -> [("tags", JE.array (List.map JE.string tags))]
+}
+
 fun operation_to_json : RouteSchema -> Json
 operation_to_json s = {
-  let params_json = JE.array (List.map param_to_json s.params)
+  let params_json =
+    JE.array (List.append (List.map param_to_json s.params) (List.map request_header_to_json s.request_headers))
   let responses_json =
     JE.object (List.map (fun (st, meta) -> (
       show (status_code st),
       response_meta_to_json meta,
     )) s.responses)
-  let base_fields = [("parameters", params_json), ("responses", responses_json)]
+  let operation_fields = optional_string_field "operationId" s.operation_id
+  let summary_fields = optional_string_field "summary" s.summary
+  let description_fields = optional_string_field "description" s.description
+  let metadata_fields =
+    List.append (tags_field s.tags) (List.append operation_fields (List.append summary_fields description_fields))
+  let base_fields =
+    List.append metadata_fields [
+      ("parameters", params_json),
+      ("responses", responses_json),
+    ]
   let fields = case s.body {
     Nothing -> base_fields
     Just b -> ("requestBody", body_meta_to_json b) :: base_fields
@@ -543,8 +1281,8 @@ paths_to_json specs = {
 }
 
 pub fun to_openapi_json : OpenApiInfo -> List RouteSchema -> Json
-to_openapi_json info specs =
-  JE.object [
+to_openapi_json info specs = {
+  let base_fields = [
     ("openapi", JE.string "3.0.0"),
     (
       "info",
@@ -555,6 +1293,8 @@ to_openapi_json info specs =
     ),
     ("paths", paths_to_json specs),
   ]
+  JE.object (List.append base_fields (components_field specs))
+}
 
 pub fun to_openapi : OpenApiInfo -> List RouteSchema -> String
 to_openapi info specs = JE.render (to_openapi_json info specs)

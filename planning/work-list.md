@@ -43,22 +43,70 @@ next, deferred, or intentionally punted.
 - [x] Docs pass covering guide pages and core reference pages for the current
   router, app, request/response, forms, cookies, static, JSON, and middleware
   APIs.
+- [x] OpenAPI named schema components for `Edda.Spec`: named JSON contracts
+  emit `components.schemas`, and operations use `$ref`.
 
 ## Near-Term Slices
 
-- [ ] Pick the next feature slice.
+- [x] Run the spec demo through the browser once (`/spec/docs`) and make sure
+  Scalar presents operation IDs, summaries, tags, request bodies, components,
+  and alternate responses clearly. Terminal check confirms `/spec/docs` serves
+  the Scalar shell and `/spec/openapi.json` includes components and `$ref`s;
+  browser rendering passed a human check.
+- [x] Decide whether `endpoint`, `no_body`, and `json_input` are the
+  final names or whether the stable API should use shorter names.
+- [x] Add operation-level request/response header metadata for common cases
+  such as auth headers, ETags, cache headers, and pagination links.
+- [x] Improve typed app-error responses. `returns_error_json` plus
+  `handled_by_result_json` carries a JSON error contract into both OpenAPI
+  metadata and runtime encoding. `handled_by_result` remains the arbitrary
+  `Response` escape hatch.
+- [x] Decide whether body decode failures should be documented automatically as
+  a default `400` response on spec-owned JSON endpoints.
+- [x] Regenerate reference docs with `saga docs --output ./docs/reference` once
+  the current source comments settle.
 
-## Deferred / Optional
+## Framework Polish
 
-- [ ] CSRF helpers for form apps. Punted until session/auth/form patterns feel
-  settled enough to avoid baking in one policy too early.
-- [ ] Session abstraction. Current signed-cookie demo is enough for now; avoid
-  turning Edda into a full auth/session framework unless repeated app code
-  demands it.
-- [ ] `Edda.Spec` redesign. It remains an experimental sidecar after Saga
-  removed `Generic`, user-defined derives, fundeps, and `Symbol`.
-- [ ] JSON/spec typed response promise. Revisit whether specs should carry JSON
-  encoders or another witness so response/spec mismatch stays type-safe.
+- [ ] Add or document a tiny request-ID recipe. The current demo uses
+  `monotonic_ms ()`, which works but is visually odd.
+- [x] Investigate `saga run` / BEAM Ctrl-C shutdown behavior. This belongs in
+  Saga's runner, not Edda: launching `erl` without `+B` lets Ctrl-C open the
+  BEAM BREAK prompt and can leave the demo VM listening on port 8080. A minimal
+  BEAM test confirmed `erl +Bd -noshell ...` exits on one Ctrl-C. Saga's
+  `exec_erl` path now passes `+Bd`; stale saga_http notes that say Ctrl-C must
+  use SIGTERM can be cleaned up next time that repo is in hand.
+- [ ] Decide whether CSRF helpers belong in Edda. Punted until session/auth/form
+  patterns feel settled enough to avoid baking in one policy too early.
+- [ ] Decide whether a session abstraction belongs in Edda. Current
+  signed-cookie helpers and demo are enough for now.
+- [ ] Check whether common app-level middleware stacks deserve a cookbook:
+  security headers, CORS, compression, static, JSON APIs, and panic recovery.
+- [ ] Do a naming pass over public helpers before any release announcement:
+  especially response helpers, parser option helpers, static file helpers, and
+  `Edda.Spec`.
+
+## Later / Optional
+
+- [ ] `Edda.Spec` non-JSON expansion. The stabilizing JSON path uses explicit
+  `SchemaFor a`, `JsonContract a`, and `JsonDecoderContract a` witnesses, plus
+  a narrow JSON-in / JSON-out adapter that supports no-body or one JSON request
+  body and still emits ordinary `RouteSchema` values for Edda routing.
+  Route-level OpenAPI metadata now covers operation IDs, summaries,
+  descriptions, and tags.
+- [ ] Model alternate typed statuses, redirects, empty responses, streaming
+  responses, file responses, and WebSockets in `Edda.Spec` if they prove useful
+  for API docs.
+- [ ] Consider OpenAPI security schemes once auth/session examples are more
+  settled.
+- [ ] Consider OpenAPI codegen or structural record conversion helpers later;
+  explicit witnesses are the stable direction for now.
+- [ ] Revisit whether the looser `RouteBuilder` path should stay public, become
+  an escape hatch with clearer naming, or be replaced by spec-owned endpoints.
+- [ ] Router trie or compiled route map. The current linear `choose` is fine for
+  small/medium apps; defer until measured.
+- [ ] CSRF/session package split if Edda stays closer to a micro-framework than
+  a batteries-included framework.
 
 ## Hard Stuff
 

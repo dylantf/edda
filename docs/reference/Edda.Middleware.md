@@ -8,6 +8,24 @@ Edda does not define a `Middleware` type. These helpers cover the common
 pure request/response transforms and panic recovery; more advanced behavior
 is usually an ordinary wrapper function or an effect handler.
 
+## Types
+
+### GzipStream
+
+```saga
+opaque type GzipStream
+```
+
+### CompressionOptions
+
+```saga
+record CompressionOptions {
+  min_size: Int
+}
+```
+
+Options for response compression middleware.
+
 ## Functions
 
 ### use_request
@@ -25,6 +43,34 @@ fun use_response : Response -> Response -> Request -> Response needs {..e} -> Re
 ```
 
 Transform the response produced by a handler.
+
+### default_compression_options
+
+```saga
+fun default_compression_options : CompressionOptions
+```
+
+Default compression policy.
+
+Buffered responses smaller than 1024 bytes are left alone. Streamed
+responses do not have a known size up front, so eligible streams are
+compressed whenever the client accepts gzip.
+
+### use_compression
+
+```saga
+fun use_compression : Request -> Response needs {..e} -> Request -> Response needs {..e}
+```
+
+Compress eligible responses with gzip when the request accepts it.
+
+### use_compression_with
+
+```saga
+fun use_compression_with : CompressionOptions -> Request -> Response needs {..e} -> Request -> Response needs {..e}
+```
+
+Compress eligible responses with explicit compression options.
 
 ### default_panic_response
 

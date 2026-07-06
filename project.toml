@@ -1,5 +1,6 @@
 [project]
 name = "edda"
+tests_dir = "tests/unit"
 
 [bin]
 main = "src/Main.saga"
