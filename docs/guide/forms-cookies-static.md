@@ -100,17 +100,23 @@ choose [
 
 `static_dir` supports `GET` and `HEAD`, infers common content types, rejects
 unsafe path segments, emits `ETag` and `Last-Modified`, handles conditional
-requests, and supports single byte ranges.
+requests, and supports single byte ranges. Unsupported multi-range requests are
+ignored and receive the full response body.
 
-Use `static_dir_with` to set `Cache-Control` or disable index-file lookup:
+Use `static_dir_with` to set `Cache-Control` or disable index-file lookup.
+When index lookup is disabled, requests for the directory root return 404:
 
 ```saga
-let options = { default_static_options |
-  cache_control: Just "public, max-age=3600",
-}
+let options =
+  default_static_options
+  |> static_immutable_cache 31536000
 
 static_dir_with options "/assets" "priv/assets" req
 ```
+
+For exact cache policies, use `with_static_cache_control`. Common helpers
+include `static_no_cache`, `static_no_store`, `static_public_cache`, and
+`static_immutable_cache`.
 
 Use `file_response` or `file_response_as` when a route needs to serve one known
 filesystem path.

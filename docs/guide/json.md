@@ -24,7 +24,7 @@ returns a `Response` with the given status.
 
 ```saga
 import Edda.Json (json)
-import SagaJson.Encode as Encode
+import SagaJson.Encode
 import SagaJson.Encode (ToJson)
 
 record User {
@@ -91,7 +91,7 @@ Write decoders with `SagaJson.Decode`:
 ```saga
 import Std.Fail (Fail)
 import SagaJson as J
-import SagaJson.Decode as Decode
+import SagaJson.Decode
 import SagaJson.Decode (FromJson)
 
 record CreateUser {

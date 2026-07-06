@@ -69,5 +69,7 @@ next, deferred, or intentionally punted.
 - [x] Streaming multipart/temp-file story with cleanup semantics.
 - [x] Compression middleware, tied to streaming and content negotiation.
 - [x] Basic WebSocket routing backed by `saga_http` upgrade support.
-- [ ] Production-grade file serving details: directory listings policy, stronger
-  cache controls, additional range behavior, and platform edge cases.
+- [x] Production-grade file serving policy pass: disabled root indexes return
+  404, decoded control bytes are rejected, single range edge cases are covered,
+  unsupported multi-ranges are explicitly ignored, and cache-control helpers
+  cover common policies.

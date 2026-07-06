@@ -746,15 +746,20 @@ Static files are now in core:
   response headers.
 - `static_dir : String -> String -> Request -> Response needs {Skip, File}`
   serves files from a root directory under a URL prefix. It decodes `%XX` path
-  segments and rejects traversal (`.`, `..`, decoded slashes, and backslashes).
-  It accepts `GET` and `HEAD`, stripping the response body for `HEAD`. It also
-  handles `If-None-Match`, `If-Modified-Since`, single `Range: bytes=...`
-  requests, and `If-Range` against the generated weak ETag or
-  `Last-Modified` date.
+  segments and rejects traversal (`.`, `..`, decoded slashes, backslashes, and
+  ASCII control bytes). It accepts `GET` and `HEAD`, stripping the response
+  body for `HEAD`. It also handles `If-None-Match`, `If-Modified-Since`, single
+  `Range: bytes=...` requests, and `If-Range` against the generated weak ETag
+  or `Last-Modified` date. Unsupported multi-range requests are ignored and
+  receive the full response body.
 - `static_dir_with : StaticOptions -> String -> String -> Request -> Response needs {Skip, File}`
   adds explicit static-directory policy. `StaticOptions` currently supports an
   optional `Cache-Control` value and optional root index file. The default
-  policy tries `index.html` and emits no cache header.
+  policy tries `index.html` and emits no cache header. If `index_file` is
+  `Nothing`, directory-root requests return 404.
+- Cache policy helpers include `with_static_cache_control`,
+  `without_static_cache_control`, `static_no_cache`, `static_no_store`,
+  `static_public_cache`, and `static_immutable_cache`.
 - `file_stream_response`, `file_stream_response_as`, and their
   `_with_headers` variants stream known filesystem paths without buffering the
   whole successful response body.
@@ -765,8 +770,7 @@ Static files are now in core:
 MIME detection covers common text, image, font, audio, video, archive, and web
 asset extensions, falling back to `application/octet-stream`.
 
-Still worth adding: multi-range responses if we need them, and maybe richer
-index-file fallback policy. Directory listings remain out of scope.
+Directory listings remain out of scope.
 
 ### Streaming files and large responses
 

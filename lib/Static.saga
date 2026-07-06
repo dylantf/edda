@@ -8,16 +8,16 @@ module Edda.Static
 
 import Std.BitString
 import Std.DateTime (NaiveDateTime)
-import Std.DateTime as DateTime
+import Std.DateTime
 import Std.File (File, FileInfo, RegularFile)
-import Std.File as File
+import Std.File
 import Std.Int
 import Std.List
 import Std.String
 import Edda.Request (Request, GET, HEAD, header, header_values)
 import Edda.Response (not_found)
 import Edda.Router (Skip)
-import SagaHttp.Http as Http (Response, ResponseBody, Chunked, text)
+import SagaHttp.Http (Response, ResponseBody, Chunked, text)
 
 @external("erlang", "Edda.Static.bridge", "read_chunk")
 fun read_static_file_chunk : String -> Int -> Int -> Result BitString String
@@ -33,6 +33,7 @@ pub type StaticPathError =
   | InvalidStaticPercentEscape String
   | InvalidStaticPathUtf8
   | UnsafeStaticPathSegment String
+  | StaticPathNotFound
   deriving (Debug, Eq)
 
 #@ Options for serving a static directory.
@@ -52,6 +53,36 @@ default_static_options = StaticOptions {
   cache_control: Nothing,
   index_file: Just "index.html",
 }
+
+#@ Set an explicit `Cache-Control` value on static-directory responses.
+pub fun with_static_cache_control : String -> StaticOptions -> StaticOptions
+with_static_cache_control value options =
+  { options | cache_control: Just value }
+
+#@ Remove the `Cache-Control` value from static-directory responses.
+pub fun without_static_cache_control : StaticOptions -> StaticOptions
+without_static_cache_control options = { options | cache_control: Nothing }
+
+#@ Set `Cache-Control: no-cache`.
+pub fun static_no_cache : StaticOptions -> StaticOptions
+static_no_cache options = with_static_cache_control "no-cache" options
+
+#@ Set `Cache-Control: no-store`.
+pub fun static_no_store : StaticOptions -> StaticOptions
+static_no_store options = with_static_cache_control "no-store" options
+
+#@ Set `Cache-Control: public, max-age=<seconds>`.
+pub fun static_public_cache : Int -> StaticOptions -> StaticOptions
+static_public_cache seconds options =
+  with_static_cache_control $"public, max-age={cache_seconds seconds}" options
+
+#@ Set `Cache-Control: public, max-age=<seconds>, immutable`.
+pub fun static_immutable_cache : Int -> StaticOptions -> StaticOptions
+static_immutable_cache seconds options =
+  with_static_cache_control $"public, max-age={cache_seconds seconds}, immutable" options
+
+fun cache_seconds : Int -> Int
+cache_seconds seconds = if seconds < 0 then 0 else seconds
 
 #@ Serve a specific filesystem path as a buffered response.
 #@
@@ -152,6 +183,7 @@ static_dir_with options url_prefix root req =
         Err (InvalidStaticPercentEscape _) -> text 400 "bad static path"
         Err InvalidStaticPathUtf8 -> text 400 "bad static path"
         Err (UnsafeStaticPathSegment _) -> text 403 "forbidden"
+        Err StaticPathNotFound -> not_found
       }
       Nothing -> skip! ()
     }
@@ -183,6 +215,7 @@ static_dir_streaming_with options url_prefix root req =
         Err (InvalidStaticPercentEscape _) -> text 400 "bad static path"
         Err InvalidStaticPathUtf8 -> text 400 "bad static path"
         Err (UnsafeStaticPathSegment _) -> text 403 "forbidden"
+        Err StaticPathNotFound -> not_found
       }
       Nothing -> skip! ()
     }
@@ -568,7 +601,7 @@ index_path options root = case options.index_file {
   Just name ->
     if safe_segment name then Ok (join_path root name)
     else Err (UnsafeStaticPathSegment name)
-  Nothing -> Err (UnsafeStaticPathSegment "")
+  Nothing -> Err StaticPathNotFound
 }
 
 fun decode_segments :
@@ -617,6 +650,12 @@ safe_segment segment = segment != ""
   && segment != ".."
   && not (String.contains "/" segment)
   && not (String.contains "\\" segment)
+  && not (has_control_byte segment)
+
+fun has_control_byte : String -> Bool
+has_control_byte segment =
+  List.any (fun byte -> byte < 32
+    || byte == 127) (BitString.to_list (BitString.from_string segment))
 
 fun join_path : String -> String -> String
 join_path root rel =
