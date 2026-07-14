@@ -9,8 +9,10 @@ import Edda (
   GET,
   OriginTarget,
   CompressionOptions,
+  RequestLog,
   use_compression,
   use_compression_with,
+  use_request_logging,
   use_request,
   use_response,
   use_panic_recovery,
@@ -156,6 +158,34 @@ tests () = {
       assert_eq resp.status 200
       assert_eq (body_text resp) "/once"
       assert_eq (header "x-outer" resp) (Just "seen")
+    })
+
+    test "use_request_logging passes a structured completion event to its sink" (fun () -> {
+      let request = {
+        req GET "/current-view" |
+        original_path: "/original-path",
+        peer: ("127.0.0.1", 43120),
+      }
+      let app = path_app |> use_request_logging (fun event -> {
+        assert_eq event.method GET
+        assert_eq event.path "/original-path"
+        assert_eq event.status 200
+        assert_eq event.peer ("127.0.0.1", 43120)
+        assert_eq (event.handler_duration_ms >= 0) True
+      })
+      let resp = app request
+      assert_eq resp.status 200
+    })
+
+    test "RequestLog has a useful single-line representation" (fun () -> {
+      let event = RequestLog {
+        method: GET,
+        path: "/users",
+        status: 200,
+        peer: ("127.0.0.1", 43120),
+        handler_duration_ms: 12,
+      }
+      assert_eq (show event) "[http] GET /users 200 12ms"
     })
 
     test "use_compression gzips eligible buffered responses" (fun () -> {

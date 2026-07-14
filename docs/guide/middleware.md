@@ -44,6 +44,24 @@ application:
 with_logging (use_panic_recovery default_panic_response app) req
 ```
 
+Edda provides a structured version of this pattern through
+`use_request_logging`:
+
+```saga
+let app =
+  routes
+  |> use_panic_recovery default_panic_response
+  |> use_request_logging (fun event -> info! (show event))
+```
+
+The application owns the logging effect and backend. Each `RequestLog` contains
+the method, original path, response status, peer address, and handler duration.
+Query strings, headers, and bodies are omitted to avoid leaking credentials or
+personal data. `handler_duration_ms` measures response construction inside
+Edda, not request upload, streamed response delivery, or other socket time.
+Place request logging outside panic recovery, as above, to record recovered
+`500` responses.
+
 For the two most common pure wrapping cases, Edda provides small helpers:
 
 ```saga

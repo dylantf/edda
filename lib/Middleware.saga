@@ -8,7 +8,8 @@ module Edda.Middleware
 import Std.BitString
 import Std.Process (catch_panic)
 import Std.String
-import Edda.Request (Request, preferred_content_encoding)
+import Std.Time (monotonic_ms)
+import Edda.Request (Request, Method, preferred_content_encoding)
 import Edda.Response (vary)
 import SagaHttp.Http as Http (Response, ResponseBody, Chunked, text)
 
@@ -25,6 +26,50 @@ fun gzip_chunk : GzipStream -> BitString -> BitString
 
 @external("erlang", "Edda.Compression.bridge", "gzip_finish")
 fun gzip_finish : GzipStream -> BitString
+
+#@ A completed Edda handler invocation suitable for structured request logging.
+#@
+#@ `path` is the original request path and deliberately excludes the query
+#@ string. Headers and bodies are also omitted to avoid accidentally logging
+#@ credentials, cookies, or personal data. `handler_duration_ms` measures only
+#@ time spent producing the response; it does not include request upload or
+#@ response transmission time.
+pub record RequestLog {
+  method: Method,
+  path: String,
+  status: Int,
+  peer: (String, Int),
+  handler_duration_ms: Int,
+}
+
+impl Show for RequestLog {
+  show event =
+    $"[http] {show event.method} {event.path} {event.status} {event.handler_duration_ms}ms"
+}
+
+#@ Emit one structured event after the inner request handler returns.
+#@
+#@ The sink may use application-owned effects, so Edda does not prescribe a
+#@ logging backend. Place this wrapper outside `use_panic_recovery` when
+#@ recovered `500` responses should be logged.
+pub fun use_request_logging :
+     (RequestLog -> Unit needs {..e})
+  -> (Request -> Response)
+  -> Request
+  -> Response
+  needs {..e}
+use_request_logging sink inner req = {
+  let started_ms = monotonic_ms ()
+  let resp = inner req
+  sink (RequestLog {
+    method: req.method,
+    path: req.original_path,
+    status: resp.status,
+    peer: req.peer,
+    handler_duration_ms: monotonic_ms () - started_ms,
+  })
+  resp
+}
 
 #@ Transform the request before passing it to a handler.
 pub fun use_request :
