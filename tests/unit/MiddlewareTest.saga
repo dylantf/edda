@@ -2,7 +2,7 @@ module MiddlewareTest
 
 import Std.BitString
 import Std.Ref (Ref, MutRef, beam_ref)
-import Std.Test (Testing, describe, test, assert_eq)
+import Std.Test (Test, Testing, describe, test, assert_eq)
 import Edda (
   Request,
   Method,
@@ -63,6 +63,12 @@ header name response = Http.find_header name response.headers
 
 fun path_app : Request -> Response
 path_app request = Http.text 200 request.path
+
+fun effectful_path_app : Request -> Response needs {Test}
+effectful_path_app request = {
+  assert_eq request.method GET
+  path_app request
+}
 
 fun json_app : Request -> Response
 json_app _ =
@@ -149,6 +155,15 @@ tests () = {
       assert_eq (body_text resp) "internal error: boom"
     })
 
+    test "use_panic_recovery preserves inner handler effects" (fun () -> {
+      let app =
+        effectful_path_app
+        |> use_panic_recovery default_panic_response
+      let resp = app (req GET "/effectful-panic-boundary")
+      assert_eq resp.status 200
+      assert_eq (body_text resp) "/effectful-panic-boundary"
+    })
+
     test "wrappers call the downstream handler once when composed" (fun () -> {
       let app =
         path_app
@@ -166,7 +181,7 @@ tests () = {
         original_path: "/original-path",
         peer: ("127.0.0.1", 43120),
       }
-      let app = path_app |> use_request_logging (fun event -> {
+      let app = effectful_path_app |> use_request_logging (fun event -> {
         assert_eq event.method GET
         assert_eq event.path "/original-path"
         assert_eq event.status 200

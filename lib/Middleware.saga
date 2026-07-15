@@ -54,7 +54,7 @@ impl Show for RequestLog {
 #@ recovered `500` responses should be logged.
 pub fun use_request_logging :
      (RequestLog -> Unit needs {..e})
-  -> (Request -> Response)
+  -> (Request -> Response needs {..e})
   -> Request
   -> Response
   needs {..e}
