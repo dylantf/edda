@@ -59,5 +59,4 @@ body_error_response e = case e {
     let loc = if List.is_empty path then "" else $" at /{String.join "/" path}"
     text 400 $"invalid shape{loc}: expected {exp}, found {found}"
   }
-  JsonError _ -> text 400 "invalid json body"
 }

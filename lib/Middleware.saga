@@ -163,6 +163,7 @@ gzip_response options resp = case resp.body {
   Http.BufferedBytes body ->
     if BitString.size body < options.min_size then resp
     else gzip_buffered_response resp body
+  Http.WebSocketUpgrade _ _ -> resp
   Http.Streamed producer ->
     with_gzip_headers ({ resp |
       body: Http.Streamed (fun () -> {

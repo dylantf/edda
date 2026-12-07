@@ -115,7 +115,7 @@ route m pattern h req = case match_prefix (path_segments pattern) (path_segments
 #@ WebSocket protocol.
 pub fun websocket :
      String
-  -> (Req.Request -> Unit needs {WebSocket, ..e})
+  -> (Req.Request -> Unit needs {WebSocket})
   -> Req.Request
   -> Response
   needs {Skip, ..e}
@@ -125,7 +125,7 @@ websocket pattern h req = websocket_with WebSocket.default_options pattern h req
 pub fun websocket_with :
      Options
   -> String
-  -> (Req.Request -> Unit needs {WebSocket, ..e})
+  -> (Req.Request -> Unit needs {WebSocket})
   -> Req.Request
   -> Response
   needs {Skip, ..e}
