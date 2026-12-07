@@ -318,13 +318,13 @@ at use sites and are emitted under `components.schemas`.
 ### json_contract
 
 ```saga
-fun json_contract : SchemaFor a -> a -> Json -> JsonContract a
+fun json_contract : SchemaFor a -> (a -> Json) -> JsonContract a
 ```
 
 ### named_json_contract
 
 ```saga
-fun named_json_contract : String -> SchemaFor a -> a -> Json -> JsonContract a
+fun named_json_contract : String -> SchemaFor a -> (a -> Json) -> JsonContract a
 ```
 
 Build a named JSON contract from an explicit schema and encoder.
@@ -394,13 +394,13 @@ fun ok_json_status : Status -> JsonContract a -> a -> TypedResponse a
 ### json_decoder_contract
 
 ```saga
-fun json_decoder_contract : SchemaFor a -> Json -> Result a J.Error -> JsonDecoderContract a
+fun json_decoder_contract : SchemaFor a -> (Json -> Result a J.Error) -> JsonDecoderContract a
 ```
 
 ### named_json_decoder_contract
 
 ```saga
-fun named_json_decoder_contract : String -> SchemaFor a -> Json -> Result a J.Error -> JsonDecoderContract a
+fun named_json_decoder_contract : String -> SchemaFor a -> (Json -> Result a J.Error) -> JsonDecoderContract a
 ```
 
 Build a named JSON decoder contract from an explicit schema and decoder.
@@ -501,7 +501,7 @@ fun schema : Schema
 ### schema_into
 
 ```saga
-fun schema_into : a -> b -> SchemaFor (a -> b)
+fun schema_into : (a -> b) -> SchemaFor (a -> b)
 ```
 
 ### schema_field
@@ -621,7 +621,7 @@ runtime error encoder come from the same `JsonContract`.
 ### handled_by
 
 ```saga
-fun handled_by : Request -> input -> output -> EndpointReady input output -> RouteSchema
+fun handled_by : (Request -> input -> output) -> EndpointReady input output -> RouteSchema
 ```
 
 Attach a domain handler to a spec-owned endpoint.
@@ -632,7 +632,7 @@ the returned output with the configured `JsonContract`.
 ### handled_by_result
 
 ```saga
-fun handled_by_result : err -> Response -> Request -> input -> Result output err -> EndpointReady input output -> RouteSchema
+fun handled_by_result : (err -> Response) -> (Request -> input -> Result output err) -> EndpointReady input output -> RouteSchema
 ```
 
 Attach a domain handler that can return application errors.
@@ -643,7 +643,7 @@ Errors are mapped to ordinary `Response` values by caller-provided code.
 ### handled_by_result_json
 
 ```saga
-fun handled_by_result_json : Request -> input -> Result output err -> EndpointResultReady input output err -> RouteSchema
+fun handled_by_result_json : (Request -> input -> Result output err) -> EndpointResultReady input output err -> RouteSchema
 ```
 
 Attach a domain handler that returns a typed JSON application error.
@@ -697,7 +697,7 @@ fun responds_success_json_contract : Status -> JsonContract a -> String -> Route
 ### performed_by
 
 ```saga
-fun performed_by : Request -> TypedResponse a -> RouteBuilder a -> RouteSchema
+fun performed_by : (Request -> TypedResponse a) -> RouteBuilder a -> RouteSchema
 ```
 
 ### as_route

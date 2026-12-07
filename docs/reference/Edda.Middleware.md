@@ -16,6 +16,26 @@ is usually an ordinary wrapper function or an effect handler.
 opaque type GzipStream
 ```
 
+### RequestLog
+
+```saga
+record RequestLog {
+  method: Method,
+  path: String,
+  status: Int,
+  peer: (String, Int),
+  handler_duration_ms: Int
+}
+```
+
+A completed Edda handler invocation suitable for structured request logging.
+
+`path` is the original request path and deliberately excludes the query
+string. Headers and bodies are also omitted to avoid accidentally logging
+credentials, cookies, or personal data. `handler_duration_ms` measures only
+time spent producing the response; it does not include request upload or
+response transmission time.
+
 ### CompressionOptions
 
 ```saga
@@ -28,10 +48,22 @@ Options for response compression middleware.
 
 ## Functions
 
+### use_request_logging
+
+```saga
+fun use_request_logging : (RequestLog -> Unit needs {..e}) -> (Request -> Response needs {..e}) -> Request -> Response needs {..e}
+```
+
+Emit one structured event after the inner request handler returns.
+
+The sink may use application-owned effects, so Edda does not prescribe a
+logging backend. Place this wrapper outside `use_panic_recovery` when
+recovered `500` responses should be logged.
+
 ### use_request
 
 ```saga
-fun use_request : Request -> Request -> Request -> Response needs {..e} -> Request -> Response needs {..e}
+fun use_request : (Request -> Request) -> (Request -> Response needs {..e}) -> Request -> Response needs {..e}
 ```
 
 Transform the request before passing it to a handler.
@@ -39,7 +71,7 @@ Transform the request before passing it to a handler.
 ### use_response
 
 ```saga
-fun use_response : Response -> Response -> Request -> Response needs {..e} -> Request -> Response needs {..e}
+fun use_response : (Response -> Response) -> (Request -> Response needs {..e}) -> Request -> Response needs {..e}
 ```
 
 Transform the response produced by a handler.
@@ -59,7 +91,7 @@ compressed whenever the client accepts gzip.
 ### use_compression
 
 ```saga
-fun use_compression : Request -> Response needs {..e} -> Request -> Response needs {..e}
+fun use_compression : (Request -> Response needs {..e}) -> Request -> Response needs {..e}
 ```
 
 Compress eligible responses with gzip when the request accepts it.
@@ -67,7 +99,7 @@ Compress eligible responses with gzip when the request accepts it.
 ### use_compression_with
 
 ```saga
-fun use_compression_with : CompressionOptions -> Request -> Response needs {..e} -> Request -> Response needs {..e}
+fun use_compression_with : CompressionOptions -> (Request -> Response needs {..e}) -> Request -> Response needs {..e}
 ```
 
 Compress eligible responses with explicit compression options.
@@ -86,7 +118,7 @@ can pass their own recovery function to hide details in production.
 ### use_panic_recovery
 
 ```saga
-fun use_panic_recovery : String -> Response -> Request -> Response needs {..e} -> Request -> Response needs {..e}
+fun use_panic_recovery : (String -> Response) -> (Request -> Response needs {..e}) -> Request -> Response needs {..e}
 ```
 
 Catch panics from the inner handler and turn them into responses.

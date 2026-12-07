@@ -91,7 +91,7 @@ Apply the configured app-level security header policy to a response.
 ### use_security_headers
 
 ```saga
-fun use_security_headers : SecurityHeadersConfig -> Request -> Response needs {..e} -> Request -> Response needs {..e}
+fun use_security_headers : SecurityHeadersConfig -> (Request -> Response needs {..e}) -> Request -> Response needs {..e}
 ```
 
 Add security headers to a handler's response.
